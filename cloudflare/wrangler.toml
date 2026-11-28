@@ -1,0 +1,24 @@
+# ============================================================================
+# CLOUDFLARE WRANGLER CONFIGURATION FOR SHULE 101 D1 EDGE DATABASE & API
+# ============================================================================
+
+name = "shule101-d1-api"
+main = "worker.ts"
+compatibility_date = "2024-09-23"
+
+# Cloudflare D1 Database Binding
+# Replace database_id with your real D1 Database UUID from Cloudflare Dashboard
+# (or from `npx wrangler d1 create shule101-db`)
+[[d1_databases]]
+binding = "DB"
+database_name = "shule101-db"
+database_id = "9c5b6e05-7937-44c4-b5e7-ec2b0b46e3b5"
+
+[vars]
+ENVIRONMENT = "production"
+APP_NAME = "Shule 101"
+DATABASE_NAME = "shule101-db"
+
+# CORS Configuration for Frontend (e.g. Vercel)
+# Replace "*" with your frontend URL once deployed (e.g. "https://shule101.vercel.app,https://*.vercel.app")
+ALLOWED_ORIGIN = "*"

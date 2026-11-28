@@ -16,6 +16,7 @@ import {
   LogOut,
   BookOpen,
   Briefcase,
+  Cloud,
 } from 'lucide-react';
 import { StaffDivision } from '../types';
 import { Shule101Logo } from './Shule101Logo';
@@ -110,6 +111,15 @@ export const Navbar: React.FC<NavbarProps> = ({ currentTab, setCurrentTab, onOpe
                 <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
                   Term 2 Active
                 </span>
+                <button
+                  onClick={() => setCurrentTab('admin')}
+                  className="hidden sm:inline-flex items-center space-x-1.5 px-2.5 py-0.5 rounded-full text-xs font-bold bg-[#F38020]/10 text-amber-900 border border-[#F38020]/30 hover:bg-[#F38020]/20 transition-colors shadow-2xs cursor-pointer"
+                  title="Cloudflare D1 (SQLite) Edge Database Connected • Click to manage"
+                >
+                  <Cloud className="w-3.5 h-3.5 text-[#F38020]" />
+                  <span>Cloudflare D1 (SQLite)</span>
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                </button>
               </div>
               <p className="text-xs text-slate-500 font-medium hidden sm:block">
                 {currentSchool ? `${currentSchool.name} (${currentSchool.code}) • ${currentSchool.countyOrCity}` : 'connect . simplify and grow'}

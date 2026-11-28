@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect, useMemo, ReactNode } from 'react';
+import React, { createContext, useContext, useState, useEffect, useMemo, useRef, useCallback, ReactNode } from 'react';
 import {
   Student,
   StudentAcademicRecord,
@@ -63,6 +63,11 @@ import {
   INITIAL_PARENT_STUDENT_MAPPINGS,
 } from '../data/mockSubscriptions';
 import { getTeacherForGradeAndSection } from '../utils/teacherAssignment';
+import {
+  syncDatabaseToCloudflare,
+  pullDatabaseFromCloudflare,
+  getCloudflareConfig,
+} from '../utils/cloudflareSync';
 
 interface SchoolContextType {
   activeRole: 'staff' | 'parent';
@@ -252,6 +257,22 @@ interface SchoolContextType {
   toggleCBCValue: (valueId: string, enabled?: boolean) => void;
   updateCBCValue: (valueId: string, updates: Partial<CBCValueItem>) => void;
   updateCBCPerformanceLevel: (code: 'EE' | 'ME' | 'AE' | 'BE', updates: Partial<CBCPerformanceLevelConfig>) => void;
+
+  // Cloudflare D1 Two-Way Sync
+  pullFromCloudflare: () => Promise<{
+    success: boolean;
+    configured: boolean;
+    message: string;
+    counts?: {
+      students: number;
+      attendance: number;
+      invoices: number;
+      academics: number;
+      announcements: number;
+    };
+    error?: string;
+  }>;
+  cloudflareLiveConnected: boolean;
 }
 
 const SchoolContext = createContext<SchoolContextType | undefined>(undefined);
@@ -1256,6 +1277,148 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
   useEffect(() => {
     localStorage.setItem(STORAGE_KEYS.ANNOUNCEMENTS, JSON.stringify(announcements));
   }, [announcements]);
+
+  const hasCompletedInitialPullRef = useRef(false);
+  const skipNextAutoPushRef = useRef(false);
+  const [cloudflareLiveConnected, setCloudflareLiveConnected] = useState(false);
+  const [cloudflareAutoSyncEnabled, setCloudflareAutoSyncEnabled] = useState(false);
+
+  const pullFromCloudflare = useCallback(async () => {
+    try {
+      const [cfg, pullRes] = await Promise.all([
+        getCloudflareConfig(),
+        pullDatabaseFromCloudflare(),
+      ]);
+
+      setCloudflareLiveConnected(Boolean(cfg.configured));
+      setCloudflareAutoSyncEnabled(Boolean(cfg.autoSync));
+
+      if (!pullRes.configured) {
+        return {
+          success: true,
+          configured: false,
+          message: 'Cloudflare D1 is not configured yet; using local browser state.',
+        };
+      }
+
+      if (!pullRes.success || !pullRes.data) {
+        return {
+          success: false,
+          configured: true,
+          message: pullRes.error || 'Failed to pull data from Cloudflare D1',
+          error: pullRes.error || 'Failed to pull data from Cloudflare D1',
+        };
+      }
+
+      const d = pullRes.data;
+      let hydratedAny = false;
+
+      if (Array.isArray(d.schools) && d.schools.length > 0) {
+        setRegisteredSchools(d.schools);
+        localStorage.setItem(STORAGE_KEYS.REGISTERED_SCHOOLS, JSON.stringify(d.schools));
+        hydratedAny = true;
+      }
+      if (d.school) {
+        setCurrentSchoolState(d.school);
+        localStorage.setItem(STORAGE_KEYS.SCHOOL, JSON.stringify(d.school));
+        hydratedAny = true;
+      }
+      if (Array.isArray(d.students) && d.students.length > 0) {
+        setStudents(d.students);
+        hydratedAny = true;
+      }
+      if (Array.isArray(d.attendance) && d.attendance.length > 0) {
+        setAttendance(d.attendance);
+        hydratedAny = true;
+      }
+      if (Array.isArray(d.invoices) && d.invoices.length > 0) {
+        setInvoices(d.invoices);
+        hydratedAny = true;
+      }
+      if (Array.isArray(d.academics) && d.academics.length > 0) {
+        setAcademicRecords(d.academics);
+        hydratedAny = true;
+      }
+      if (Array.isArray(d.announcements) && d.announcements.length > 0) {
+        setAnnouncements(d.announcements);
+        hydratedAny = true;
+      }
+
+      if (hydratedAny) {
+        skipNextAutoPushRef.current = true;
+      }
+
+      const counts = {
+        students: d.students?.length || 0,
+        attendance: d.attendance?.length || 0,
+        invoices: d.invoices?.length || 0,
+        academics: d.academics?.length || 0,
+        announcements: d.announcements?.length || 0,
+      };
+
+      return {
+        success: true,
+        configured: true,
+        counts,
+        message: hydratedAny
+          ? `Hydrated ${counts.students} pupils, ${counts.attendance} attendance logs, ${counts.invoices} invoices, ${counts.academics} academic records, and ${counts.announcements} announcements from Cloudflare D1.`
+          : 'Connected to Cloudflare D1 (tables are currently empty — click Push to D1 to upload initial records).',
+      };
+    } catch (err: any) {
+      return {
+        success: false,
+        configured: false,
+        message: err.message || 'Cloudflare D1 pull failed',
+        error: err.message,
+      };
+    }
+  }, []);
+
+  // Hydrate state from Cloudflare D1 on initial mount if configured
+  useEffect(() => {
+    let active = true;
+    pullFromCloudflare().finally(() => {
+      if (active) {
+        hasCompletedInitialPullRef.current = true;
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [pullFromCloudflare]);
+
+  // Debounced auto-sync to Cloudflare D1 edge database when configured and autoSync is enabled
+  useEffect(() => {
+    if (!hasCompletedInitialPullRef.current) return;
+    if (skipNextAutoPushRef.current) {
+      skipNextAutoPushRef.current = false;
+      return;
+    }
+    if (!cloudflareLiveConnected || !cloudflareAutoSyncEnabled) return;
+
+    const timer = setTimeout(() => {
+      syncDatabaseToCloudflare({
+        students,
+        attendance,
+        invoices,
+        academics: academicRecords,
+        announcements,
+        school: currentSchool,
+      }).catch((err) => {
+        console.warn('Background Cloudflare D1 auto-sync failed:', err);
+      });
+    }, 3000);
+    return () => clearTimeout(timer);
+  }, [
+    students,
+    attendance,
+    invoices,
+    academicRecords,
+    announcements,
+    currentSchool,
+    cloudflareLiveConnected,
+    cloudflareAutoSyncEnabled,
+  ]);
 
   // Synchronize invoices and ledger data across browser tabs/windows in real time
   useEffect(() => {
@@ -2287,6 +2450,8 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
         resetToDemoData,
         getStudentAttendanceRate,
         getStudentAcademicRecord,
+        pullFromCloudflare,
+        cloudflareLiveConnected,
       }}
     >
       {children}

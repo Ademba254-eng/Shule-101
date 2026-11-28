@@ -47,10 +47,13 @@ import {
   Phone,
   Receipt,
   ArrowLeft,
+  Cloud,
+  Database,
 } from 'lucide-react';
 import { Shule101Logo } from './Shule101Logo';
 import { ReceiptCustomizerTab } from './ReceiptCustomizerTab';
 import { CBCReportCardCustomizerTab } from './CBCReportCardCustomizerTab';
+import { CloudflareDatabaseTab } from './CloudflareDatabaseTab';
 import { useSchool } from '../context/SchoolContext';
 import {
   UserAccount,
@@ -105,7 +108,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
 
   // Active Admin Master Navigation Tab
   const [activeAdminTab, setActiveAdminTab] = useState<
-    'subscriptions' | 'schools' | 'staff_roles' | 'parent_roster' | 'receipt_customizer' | 'cbc_customizer' | 'security' | 'governance'
+    'subscriptions' | 'schools' | 'staff_roles' | 'parent_roster' | 'receipt_customizer' | 'cbc_customizer' | 'security' | 'governance' | 'database'
   >('subscriptions');
 
   // Session timer countdown
@@ -758,6 +761,23 @@ export const AdminView: React.FC<AdminViewProps> = ({
           >
             <Settings className="w-4 h-4 text-slate-300" />
             <span>Governance & Broadcast</span>
+          </button>
+
+          {/* TAB 8: Cloudflare D1 (SQLite) Database Integration */}
+          <button
+            id="tab-admin-cloudflare-database"
+            onClick={() => setActiveAdminTab('database')}
+            className={`flex items-center space-x-2 px-3.5 py-2 rounded-xl text-xs font-bold transition whitespace-nowrap ${
+              activeAdminTab === 'database'
+                ? 'bg-[#F38020] text-white shadow-md shadow-[#F38020]/30'
+                : 'text-amber-400/90 hover:text-white hover:bg-slate-800/60'
+            }`}
+          >
+            <Cloud className="w-4 h-4 text-[#F38020]" />
+            <span>Cloudflare D1 (SQLite)</span>
+            <span className="text-[10px] uppercase font-mono font-bold px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/30">
+              SQLite Edge
+            </span>
           </button>
         </div>
       </header>
@@ -1798,6 +1818,15 @@ export const AdminView: React.FC<AdminViewProps> = ({
         {activeAdminTab === 'cbc_customizer' && (
           <div className="animate-in fade-in">
             <CBCReportCardCustomizerTab />
+          </div>
+        )}
+
+        {/* ------------------------------------------------------------- */}
+        {/* SECTION 7: CLOUDFLARE DATABASE INTEGRATION (D1 & WORKERS)     */}
+        {/* ------------------------------------------------------------- */}
+        {activeAdminTab === 'database' && (
+          <div className="animate-in fade-in">
+            <CloudflareDatabaseTab />
           </div>
         )}
       </main>
