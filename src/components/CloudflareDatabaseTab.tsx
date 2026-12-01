@@ -32,6 +32,8 @@ import {
   queryCloudflareDatabase,
   getCloudflareSchemaSql,
   getCloudflareTablesInfo,
+  getApiBaseUrl,
+  setRuntimeApiBaseUrl,
   CloudflareConfigStatus,
   CloudflareTestResult,
   CloudflareQueryResult,
@@ -173,11 +175,16 @@ export const CloudflareDatabaseTab: React.FC = () => {
     e.preventDefault();
     setIsSaving(true);
     try {
+      const trimmedWorker = workerUrl.trim();
+      if (!import.meta.env.VITE_API_BASE_URL && trimmedWorker && !accountId.trim() && !apiToken.trim()) {
+        setRuntimeApiBaseUrl(trimmedWorker);
+      }
+
       const updated = await updateCloudflareConfig({
         accountId: accountId.trim() || undefined,
         databaseId: databaseId.trim() || undefined,
         apiToken: apiToken.trim() || undefined,
-        workerUrl: workerUrl.trim() || undefined,
+        workerUrl: trimmedWorker || undefined,
         databaseName: databaseName.trim() || undefined,
         autoSync,
       });
@@ -185,6 +192,7 @@ export const CloudflareDatabaseTab: React.FC = () => {
       setApiToken('');
       showNotice('success', 'Cloudflare D1 (SQLite) configuration saved successfully.');
       await pullFromCloudflare();
+      await loadTablesData();
       logSecurityEvent({
         eventType: 'SETTINGS_UPDATE',
         severity: 'info',
@@ -830,7 +838,33 @@ export const CloudflareDatabaseTab: React.FC = () => {
             </a>
           </div>
 
+          {config.mode === 'worker' && (
+            <div className="bg-emerald-950/60 border border-emerald-500/40 rounded-xl p-3.5 text-xs text-emerald-200 flex items-center space-x-2.5">
+              <CheckCircle2 className="w-4 h-4 text-emerald-400 flex-shrink-0" />
+              <span>
+                Connected directly to <strong>Cloudflare Worker Edge ({config.workerUrl || getApiBaseUrl()})</strong> using native <code>env.DB</code> binding — no Cloudflare API Token is needed in the browser.
+              </span>
+            </div>
+          )}
+
           <form onSubmit={handleSaveConfig} className="space-y-4">
+            {/* Cloudflare Worker URL (Vercel Frontend -> Worker Backend) */}
+            <div>
+              <label className="block text-xs font-bold text-slate-300 mb-1">
+                Cloudflare Worker Backend URL <span className="text-slate-500 font-normal">(for Vercel / Edge API)</span>
+              </label>
+              <input
+                type="text"
+                placeholder={getApiBaseUrl() || 'https://your-worker.your-subdomain.workers.dev'}
+                value={workerUrl}
+                onChange={(e) => setWorkerUrl(e.target.value)}
+                className="w-full px-3.5 py-2.5 bg-slate-950 border border-slate-700 rounded-xl text-xs font-mono text-white placeholder:text-slate-500 focus:outline-hidden focus:border-amber-500"
+              />
+              <span className="text-[11px] text-slate-500 mt-1 block">
+                Set via <code>VITE_API_BASE_URL</code> in Vercel, or enter your deployed <code>workers.dev</code> URL here.
+              </span>
+            </div>
+
             {/* Account ID */}
             <div>
               <label className="block text-xs font-bold text-slate-300 mb-1">

@@ -2,11 +2,58 @@
  * ============================================================================
  * CLOUDFLARE DATABASE CLIENT SERVICE (SHULE 101)
  * ============================================================================
- * Handles communication with the server-side Cloudflare D1 proxy endpoints.
+ * Handles communication with the Cloudflare Worker D1 API (via VITE_API_BASE_URL
+ * on Vercel) or the local Express /api/cloudflare/* proxy in development.
  */
 
-const API_BASE = (import.meta.env.VITE_API_BASE_URL || '').trim().replace(/\/+$/, '');
-const apiUrl = (path: string) => `${API_BASE}${path}`;
+const RUNTIME_API_BASE_KEY = 'shule101_api_base_url';
+
+function normalizeBaseUrl(rawUrl: string): string {
+  const trimmed = (rawUrl || '').trim().replace(/\/+$/, '');
+  if (!trimmed) return '';
+  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  return `https://${trimmed}`;
+}
+
+export function getApiBaseUrl(): string {
+  const envUrl = normalizeBaseUrl(import.meta.env.VITE_API_BASE_URL || '');
+  if (envUrl) return envUrl;
+  try {
+    return normalizeBaseUrl(localStorage.getItem(RUNTIME_API_BASE_KEY) || '');
+  } catch {
+    return '';
+  }
+}
+
+export function setRuntimeApiBaseUrl(url: string): void {
+  try {
+    const normalized = normalizeBaseUrl(url);
+    if (normalized) {
+      localStorage.setItem(RUNTIME_API_BASE_KEY, normalized);
+    } else {
+      localStorage.removeItem(RUNTIME_API_BASE_KEY);
+    }
+  } catch {
+    // Ignore storage quota / privacy mode errors
+  }
+}
+
+const apiUrl = (path: string) => `${getApiBaseUrl()}${path}`;
+
+async function safeParseJson(res: Response): Promise<any> {
+  const raw = await res.text();
+  try {
+    return raw ? JSON.parse(raw) : {};
+  } catch {
+    const looksLikeHtml = /^\s*<!doctype|^\s*<html/i.test(raw);
+    if (looksLikeHtml) {
+      throw new Error(
+        'Backend API returned HTML instead of JSON. Set VITE_API_BASE_URL in Vercel (or enter your Cloudflare Worker URL below).'
+      );
+    }
+    throw new Error(`Invalid JSON response from backend (HTTP ${res.status})`);
+  }
+}
 
 export interface CloudflareConfigStatus {
   success: boolean;
@@ -82,7 +129,7 @@ export async function getCloudflareConfig(): Promise<CloudflareConfigStatus> {
   try {
     const res = await fetch(apiUrl('/api/cloudflare/config'));
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    return await res.json();
+    return await safeParseJson(res);
   } catch (err: any) {
     console.warn('Failed to fetch Cloudflare config from backend:', err);
     return {
@@ -92,7 +139,7 @@ export async function getCloudflareConfig(): Promise<CloudflareConfigStatus> {
       accountIdMasked: '',
       databaseIdMasked: '',
       hasToken: false,
-      workerUrl: '',
+      workerUrl: getApiBaseUrl(),
       databaseName: 'shule101-db',
       autoSync: false,
       lastSyncAt: null,
@@ -114,8 +161,9 @@ export async function updateCloudflareConfig(payload: {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
   });
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  return await res.json();
+  const data = await safeParseJson(res);
+  if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+  return data;
 }
 
 // 3. Test Cloudflare edge connection
@@ -125,8 +173,7 @@ export async function testCloudflareConnection(): Promise<CloudflareTestResult> 
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
     });
-    const data = await res.json();
-    return data;
+    return await safeParseJson(res);
   } catch (err: any) {
     return {
       success: false,
@@ -149,7 +196,7 @@ export async function initCloudflareSchema(): Promise<{
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
     });
-    return await res.json();
+    return await safeParseJson(res);
   } catch (err: any) {
     return {
       success: false,
@@ -166,7 +213,7 @@ export async function pullDatabaseFromCloudflare(): Promise<CloudflarePullResult
       method: 'GET',
       headers: { Accept: 'application/json' },
     });
-    const data = await res.json();
+    const data = await safeParseJson(res);
     if (!res.ok) {
       return {
         success: false,
@@ -203,7 +250,7 @@ export async function syncDatabaseToCloudflare(data: {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(data),
     });
-    const parsed = await res.json();
+    const parsed = await safeParseJson(res);
     if (!res.ok) {
       return {
         success: false,
@@ -226,7 +273,7 @@ export async function syncDatabaseToCloudflare(data: {
   }
 }
 
-// 6. Execute SQL Query Console against Cloudflare D1
+// 7. Execute SQL Query Console against Cloudflare D1
 export async function queryCloudflareDatabase(sql: string): Promise<CloudflareQueryResult> {
   try {
     const res = await fetch(apiUrl('/api/cloudflare/query'), {
@@ -234,7 +281,7 @@ export async function queryCloudflareDatabase(sql: string): Promise<CloudflareQu
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ sql }),
     });
-    return await res.json();
+    return await safeParseJson(res);
   } catch (err: any) {
     return {
       success: false,
@@ -244,7 +291,7 @@ export async function queryCloudflareDatabase(sql: string): Promise<CloudflareQu
   }
 }
 
-// 7. Get raw schema SQL & wrangler.toml scripts
+// 8. Get raw schema SQL & wrangler.toml scripts
 export async function getCloudflareSchemaSql(): Promise<{
   schemaSql: string;
   wranglerToml: string;
@@ -252,12 +299,12 @@ export async function getCloudflareSchemaSql(): Promise<{
   try {
     const res = await fetch(apiUrl('/api/cloudflare/schema-sql'));
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const data = await res.json();
+    const data = await safeParseJson(res);
     return {
       schemaSql: data.schemaSql || '',
       wranglerToml: data.wranglerToml || '',
     };
-  } catch (err: any) {
+  } catch {
     return {
       schemaSql: '',
       wranglerToml: '',
@@ -290,13 +337,13 @@ export interface CloudflareTablesResponse {
   isLive: boolean;
 }
 
-// 8. Fetch SQLite Table Schema & Column Introspection from Cloudflare D1
+// 9. Fetch SQLite Table Schema & Column Introspection from Cloudflare D1
 export async function getCloudflareTablesInfo(): Promise<CloudflareTablesResponse> {
   try {
     const res = await fetch(apiUrl('/api/cloudflare/tables'));
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    return await res.json();
-  } catch (err: any) {
+    return await safeParseJson(res);
+  } catch {
     return {
       success: false,
       engine: 'Cloudflare D1 (SQLite Edge)',
