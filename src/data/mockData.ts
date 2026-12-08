@@ -11,6 +11,7 @@ import {
 export const INITIAL_STUDENTS: Student[] = [
   {
     id: 'std-1',
+    schoolId: 'sch-01',
     admissionNo: 'ADM-2024-001',
     rollNumber: '10A-01',
     firstName: 'Liam',
@@ -33,6 +34,7 @@ export const INITIAL_STUDENTS: Student[] = [
   },
   {
     id: 'std-2',
+    schoolId: 'sch-01',
     admissionNo: 'ADM-2024-002',
     rollNumber: '10A-02',
     firstName: 'Sophia',
@@ -55,6 +57,7 @@ export const INITIAL_STUDENTS: Student[] = [
   },
   {
     id: 'std-3',
+    schoolId: 'sch-01',
     admissionNo: 'ADM-2024-003',
     rollNumber: '10A-03',
     firstName: 'Noah',
@@ -77,6 +80,7 @@ export const INITIAL_STUDENTS: Student[] = [
   },
   {
     id: 'std-4',
+    schoolId: 'sch-01',
     admissionNo: 'ADM-2024-004',
     rollNumber: '10A-04',
     firstName: 'Emma',
@@ -99,6 +103,7 @@ export const INITIAL_STUDENTS: Student[] = [
   },
   {
     id: 'std-5',
+    schoolId: 'sch-01',
     admissionNo: 'ADM-2024-005',
     rollNumber: '10B-01',
     firstName: 'Lucas',
@@ -121,6 +126,7 @@ export const INITIAL_STUDENTS: Student[] = [
   },
   {
     id: 'std-6',
+    schoolId: 'sch-01',
     admissionNo: 'ADM-2024-006',
     rollNumber: '11A-01',
     firstName: 'Maya',
@@ -143,6 +149,7 @@ export const INITIAL_STUDENTS: Student[] = [
   },
   {
     id: 'std-7',
+    schoolId: 'sch-01',
     admissionNo: 'ADM-2024-007',
     rollNumber: '11A-02',
     firstName: 'Ethan',
@@ -165,6 +172,7 @@ export const INITIAL_STUDENTS: Student[] = [
   },
   {
     id: 'std-8',
+    schoolId: 'sch-01',
     admissionNo: 'ADM-2024-008',
     rollNumber: '12A-01',
     firstName: 'Olivia',
@@ -187,6 +195,7 @@ export const INITIAL_STUDENTS: Student[] = [
   },
   {
     id: 'std-9',
+    schoolId: 'sch-01',
     admissionNo: 'ADM-2024-009',
     rollNumber: '9A-01',
     firstName: 'Aiden',
@@ -209,6 +218,7 @@ export const INITIAL_STUDENTS: Student[] = [
   },
   {
     id: 'std-10',
+    schoolId: 'sch-01',
     admissionNo: 'ADM-2024-010',
     rollNumber: '9A-02',
     firstName: 'Chloe',
@@ -229,10 +239,34 @@ export const INITIAL_STUDENTS: Student[] = [
       occupation: 'Attorney',
     },
   },
+  {
+    id: 'std-sch2-1',
+    schoolId: 'sch-02',
+    admissionNo: 'ACH-2025-101',
+    rollNumber: '10A-01',
+    firstName: 'Kiprop',
+    lastName: 'Njoroge',
+    grade: 'Grade 10',
+    section: 'A',
+    gender: 'Male',
+    dob: '2010-03-14',
+    avatar: 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=150&auto=format&fit=crop&q=80',
+    bloodGroup: 'B+',
+    enrollmentDate: '2024-01-15',
+    guardian: {
+      name: 'Beatrice Njoroge',
+      relation: 'Mother',
+      phone: '+254 712 889 441',
+      email: 'beatrice.njoroge@alliancecentral.ac.ke',
+      address: '18 Kikuyu Ridge, Kiambu',
+      occupation: 'Agronomist',
+    },
+  },
 ];
 
 export const INITIAL_ACADEMIC_RECORDS: StudentAcademicRecord[] = [
   {
+    schoolId: 'sch-01',
     studentId: 'std-1',
     term: 'Term 2',
     academicYear: '2025/2026',
@@ -312,6 +346,7 @@ export const INITIAL_ACADEMIC_RECORDS: StudentAcademicRecord[] = [
     ],
   },
   {
+    schoolId: 'sch-01',
     studentId: 'std-2',
     term: 'Term 2',
     academicYear: '2025/2026',
@@ -391,6 +426,7 @@ export const INITIAL_ACADEMIC_RECORDS: StudentAcademicRecord[] = [
     ],
   },
   {
+    schoolId: 'sch-01',
     studentId: 'std-3',
     term: 'Term 2',
     academicYear: '2025/2026',
@@ -470,6 +506,7 @@ export const INITIAL_ACADEMIC_RECORDS: StudentAcademicRecord[] = [
     ],
   },
   {
+    schoolId: 'sch-01',
     studentId: 'std-4',
     term: 'Term 2',
     academicYear: '2025/2026',
@@ -549,6 +586,7 @@ export const INITIAL_ACADEMIC_RECORDS: StudentAcademicRecord[] = [
     ],
   },
   {
+    schoolId: 'sch-01',
     studentId: 'std-5',
     term: 'Term 2',
     academicYear: '2025/2026',
@@ -628,6 +666,7 @@ export const INITIAL_ACADEMIC_RECORDS: StudentAcademicRecord[] = [
     ],
   },
   {
+    schoolId: 'sch-01',
     studentId: 'std-6',
     term: 'Term 2',
     academicYear: '2025/2026',
@@ -703,6 +742,282 @@ export const INITIAL_ACADEMIC_RECORDS: StudentAcademicRecord[] = [
         letterGrade: 'A',
         gpaPoint: 3.8,
         remarks: 'Excellent printmaking project.',
+      },
+    ],
+  },
+  {
+    schoolId: 'sch-01',
+    studentId: 'std-7',
+    term: 'Term 2',
+    academicYear: '2025/2026',
+    overallGpa: 3.68,
+    rank: 5,
+    totalStudentsInClass: 28,
+    attendancePercentage: 95.0,
+    attendanceDaysPresent: 57,
+    attendanceTotalDays: 60,
+    conductRemarks: 'Steady, principled learner who contributes thoughtful analysis during humanities seminars and lab practicals.',
+    principalRemarks: 'Well-rounded progress in Grade 11 STEM and Humanities strands. Keep building consistency in essay structure.',
+    subjects: [
+      {
+        subjectId: 'sub-math',
+        subjectName: 'Pre-Calculus & Statistics',
+        teacherName: 'Mr. Ronald Keller',
+        credits: 4,
+        scores: { test1: 17, test2: 18, midterm: 26, finalExam: 26, assignment: 9 },
+        totalScore: 87,
+        letterGrade: 'A',
+        gpaPoint: 3.7,
+        remarks: 'Solid analytical approach to trigonometric identities and probability.',
+      },
+      {
+        subjectId: 'sub-sci',
+        subjectName: 'Physics & Applied Chemistry',
+        teacherName: 'Prof. Clara Higgins',
+        credits: 4,
+        scores: { test1: 18, test2: 17, midterm: 25, finalExam: 26, assignment: 9 },
+        totalScore: 86,
+        letterGrade: 'A',
+        gpaPoint: 3.7,
+        remarks: 'Consistent experimental precision during thermodynamics labs.',
+      },
+      {
+        subjectId: 'sub-eng',
+        subjectName: 'English Literature & Composition',
+        teacherName: 'Ms. Rebecca Sterling',
+        credits: 3,
+        scores: { test1: 17, test2: 18, midterm: 26, finalExam: 27, assignment: 8 },
+        totalScore: 87,
+        letterGrade: 'A',
+        gpaPoint: 3.7,
+        remarks: 'Clear argument structure and strong literary vocabulary.',
+      },
+      {
+        subjectId: 'sub-his',
+        subjectName: 'World History & Civics',
+        teacherName: 'Mr. Ronald Keller',
+        credits: 3,
+        scores: { test1: 17, test2: 17, midterm: 25, finalExam: 26, assignment: 9 },
+        totalScore: 85,
+        letterGrade: 'B+',
+        gpaPoint: 3.5,
+        remarks: 'Active participant in constitutional governance debates.',
+      },
+    ],
+  },
+  {
+    schoolId: 'sch-01',
+    studentId: 'std-8',
+    term: 'Term 2',
+    academicYear: '2025/2026',
+    overallGpa: 3.94,
+    rank: 1,
+    totalStudentsInClass: 26,
+    attendancePercentage: 98.3,
+    attendanceDaysPresent: 59,
+    attendanceTotalDays: 60,
+    conductRemarks: 'Exceptional senior scholar; leads the school editorial board and mentors younger learners.',
+    principalRemarks: 'Outstanding Grade 12 mastery and exemplary leadership ahead of national examinations.',
+    subjects: [
+      {
+        subjectId: 'sub-math',
+        subjectName: 'Calculus & Applied Mechanics',
+        teacherName: 'Prof. Clara Higgins',
+        credits: 4,
+        scores: { test1: 19, test2: 20, midterm: 28, finalExam: 29, assignment: 10 },
+        totalScore: 96,
+        letterGrade: 'A+',
+        gpaPoint: 4.0,
+        remarks: 'Exemplary command of differential calculus and vector mechanics.',
+      },
+      {
+        subjectId: 'sub-sci',
+        subjectName: 'Biology & Molecular Genetics',
+        teacherName: 'Dr. Evelyn Sanders',
+        credits: 4,
+        scores: { test1: 19, test2: 19, midterm: 28, finalExam: 28, assignment: 9 },
+        totalScore: 93,
+        letterGrade: 'A+',
+        gpaPoint: 4.0,
+        remarks: 'Superb genetics synthesis and empirical lab documentation.',
+      },
+      {
+        subjectId: 'sub-eng',
+        subjectName: 'AP English & Journalism',
+        teacherName: 'Ms. Rebecca Sterling',
+        credits: 3,
+        scores: { test1: 20, test2: 19, midterm: 29, finalExam: 29, assignment: 10 },
+        totalScore: 97,
+        letterGrade: 'A+',
+        gpaPoint: 4.0,
+        remarks: 'Published distinction-grade editorial essays this term.',
+      },
+      {
+        subjectId: 'sub-his',
+        subjectName: 'Global Affairs & Economics',
+        teacherName: 'Mr. Ronald Keller',
+        credits: 3,
+        scores: { test1: 18, test2: 19, midterm: 27, finalExam: 28, assignment: 9 },
+        totalScore: 91,
+        letterGrade: 'A',
+        gpaPoint: 3.8,
+        remarks: 'Nuanced macroeconomic policy briefs and persuasive seminars.',
+      },
+    ],
+  },
+  {
+    schoolId: 'sch-01',
+    studentId: 'std-9',
+    term: 'Term 2',
+    academicYear: '2025/2026',
+    overallGpa: 3.62,
+    rank: 4,
+    totalStudentsInClass: 30,
+    attendancePercentage: 95.0,
+    attendanceDaysPresent: 57,
+    attendanceTotalDays: 60,
+    conductRemarks: 'Creative and attentive Grade 9 scholar who excels in design thinking and group projects.',
+    principalRemarks: 'Very promising transition into secondary studies with balanced achievement across STEM and Arts.',
+    subjects: [
+      {
+        subjectId: 'sub-math',
+        subjectName: 'Integrated Mathematics',
+        teacherName: 'Mrs. Sarah Jenkins',
+        credits: 4,
+        scores: { test1: 17, test2: 17, midterm: 25, finalExam: 26, assignment: 9 },
+        totalScore: 84,
+        letterGrade: 'B+',
+        gpaPoint: 3.5,
+        remarks: 'Good algebraic fluency; practicing multi-step word problems.',
+      },
+      {
+        subjectId: 'sub-sci',
+        subjectName: 'Integrated Science',
+        teacherName: 'Mrs. Sarah Jenkins',
+        credits: 4,
+        scores: { test1: 18, test2: 18, midterm: 26, finalExam: 26, assignment: 9 },
+        totalScore: 87,
+        letterGrade: 'A',
+        gpaPoint: 3.7,
+        remarks: 'Careful lab observations and tidy scientific diagrams.',
+      },
+      {
+        subjectId: 'sub-eng',
+        subjectName: 'English & Communication Skills',
+        teacherName: 'Ms. Rebecca Sterling',
+        credits: 3,
+        scores: { test1: 17, test2: 17, midterm: 25, finalExam: 25, assignment: 9 },
+        totalScore: 83,
+        letterGrade: 'B+',
+        gpaPoint: 3.4,
+        remarks: 'Confident reader and articulate contributor in comprehension groups.',
+      },
+      {
+        subjectId: 'sub-art',
+        subjectName: 'Creative Design & Visual Arts',
+        teacherName: 'Mrs. Cynthia Cruz',
+        credits: 2,
+        scores: { test1: 19, test2: 19, midterm: 28, finalExam: 28, assignment: 10 },
+        totalScore: 94,
+        letterGrade: 'A+',
+        gpaPoint: 4.0,
+        remarks: 'Standout portfolio in digital illustration and spatial composition.',
+      },
+    ],
+  },
+  {
+    schoolId: 'sch-01',
+    studentId: 'std-10',
+    term: 'Term 2',
+    academicYear: '2025/2026',
+    overallGpa: 3.79,
+    rank: 2,
+    totalStudentsInClass: 30,
+    attendancePercentage: 96.7,
+    attendanceDaysPresent: 58,
+    attendanceTotalDays: 60,
+    conductRemarks: 'Diligent, courteous, and enthusiastic learner who assists peers during study circles.',
+    principalRemarks: 'Strong Grade 9 academic standing with notable excellence in Languages and Quantitative Reasoning.',
+    subjects: [
+      {
+        subjectId: 'sub-math',
+        subjectName: 'Integrated Mathematics',
+        teacherName: 'Mrs. Sarah Jenkins',
+        credits: 4,
+        scores: { test1: 18, test2: 18, midterm: 27, finalExam: 27, assignment: 9 },
+        totalScore: 89,
+        letterGrade: 'A',
+        gpaPoint: 3.8,
+        remarks: 'Accurate geometric proofs and mental arithmetic speed.',
+      },
+      {
+        subjectId: 'sub-sci',
+        subjectName: 'Integrated Science',
+        teacherName: 'Mrs. Sarah Jenkins',
+        credits: 4,
+        scores: { test1: 18, test2: 18, midterm: 26, finalExam: 27, assignment: 9 },
+        totalScore: 88,
+        letterGrade: 'A',
+        gpaPoint: 3.8,
+        remarks: 'Thoughtful hypotheses and disciplined lab safety habits.',
+      },
+      {
+        subjectId: 'sub-eng',
+        subjectName: 'English & Communication Skills',
+        teacherName: 'Ms. Rebecca Sterling',
+        credits: 3,
+        scores: { test1: 19, test2: 18, midterm: 27, finalExam: 28, assignment: 9 },
+        totalScore: 91,
+        letterGrade: 'A',
+        gpaPoint: 3.9,
+        remarks: 'Expressive persuasive writing and keen reading comprehension.',
+      },
+      {
+        subjectId: 'sub-cs',
+        subjectName: 'Pre-Technical & Digital Literacy',
+        teacherName: 'Mr. Alex Zhou',
+        credits: 3,
+        scores: { test1: 17, test2: 18, midterm: 26, finalExam: 26, assignment: 9 },
+        totalScore: 86,
+        letterGrade: 'A',
+        gpaPoint: 3.7,
+        remarks: 'Quick learner in block-to-Python algorithmic logic.',
+      },
+    ],
+  },
+  {
+    schoolId: 'sch-02',
+    studentId: 'std-sch2-1',
+    term: 'Term 2',
+    academicYear: '2025/2026',
+    overallGpa: 3.75,
+    rank: 3,
+    totalStudentsInClass: 32,
+    attendancePercentage: 95.8,
+    conductRemarks: 'Focused and disciplined STEM scholar at Alliance Central High School.',
+    principalRemarks: 'Consistent top-quartile performance across Sciences and Mathematics.',
+    subjects: [
+      {
+        subjectId: 'sub-math',
+        subjectName: 'Mathematics',
+        teacherName: 'Mrs. Grace Wanjiru',
+        credits: 4,
+        scores: { test1: 18, test2: 18, midterm: 27, finalExam: 27, assignment: 9 },
+        totalScore: 90,
+        letterGrade: 'A',
+        gpaPoint: 3.8,
+        remarks: 'Strong algebraic reasoning.',
+      },
+      {
+        subjectId: 'sub-sci',
+        subjectName: 'Chemistry & Biology',
+        teacherName: 'Mr. Peter Kamau',
+        credits: 4,
+        scores: { test1: 17, test2: 18, midterm: 26, finalExam: 27, assignment: 9 },
+        totalScore: 88,
+        letterGrade: 'A',
+        gpaPoint: 3.7,
+        remarks: 'Excellent laboratory accuracy.',
       },
     ],
   },
@@ -820,6 +1135,7 @@ export function generateInitialAttendance(): DailyAttendanceEntry[] {
 
       entries.push({
         id: `att-${student.id}-${date}`,
+        schoolId: student.schoolId,
         studentId: student.id,
         date,
         status,
@@ -838,6 +1154,7 @@ export function generateInitialAttendance(): DailyAttendanceEntry[] {
 export const INITIAL_FEE_INVOICES: FeeInvoice[] = [
   {
     id: 'inv-1',
+    schoolId: 'sch-01',
     invoiceNo: 'INV-2025-0891',
     studentId: 'std-1', // Liam Davis
     term: 'Term 2',
@@ -870,6 +1187,7 @@ export const INITIAL_FEE_INVOICES: FeeInvoice[] = [
   },
   {
     id: 'inv-2',
+    schoolId: 'sch-01',
     invoiceNo: 'INV-2025-0892',
     studentId: 'std-2', // Sophia Chen
     term: 'Term 2',
@@ -902,6 +1220,7 @@ export const INITIAL_FEE_INVOICES: FeeInvoice[] = [
   },
   {
     id: 'inv-3',
+    schoolId: 'sch-01',
     invoiceNo: 'INV-2025-0893',
     studentId: 'std-3', // Noah Patel
     term: 'Term 2',
@@ -933,6 +1252,7 @@ export const INITIAL_FEE_INVOICES: FeeInvoice[] = [
   },
   {
     id: 'inv-4',
+    schoolId: 'sch-01',
     invoiceNo: 'INV-2025-0894',
     studentId: 'std-4', // Emma Wilson
     term: 'Term 2',
@@ -964,6 +1284,7 @@ export const INITIAL_FEE_INVOICES: FeeInvoice[] = [
   },
   {
     id: 'inv-5',
+    schoolId: 'sch-01',
     invoiceNo: 'INV-2025-0895',
     studentId: 'std-5', // Lucas Ramirez
     term: 'Term 2',
@@ -983,6 +1304,7 @@ export const INITIAL_FEE_INVOICES: FeeInvoice[] = [
   },
   {
     id: 'inv-6',
+    schoolId: 'sch-01',
     invoiceNo: 'INV-2025-0896',
     studentId: 'std-6', // Maya Al-Mansoor
     term: 'Term 2',
@@ -1015,6 +1337,7 @@ export const INITIAL_FEE_INVOICES: FeeInvoice[] = [
   },
   {
     id: 'inv-7',
+    schoolId: 'sch-01',
     invoiceNo: 'INV-2025-0897',
     studentId: 'std-7', // Ethan Taylor
     term: 'Term 2',
@@ -1034,6 +1357,7 @@ export const INITIAL_FEE_INVOICES: FeeInvoice[] = [
   },
   {
     id: 'inv-8',
+    schoolId: 'sch-01',
     invoiceNo: 'INV-2025-0898',
     studentId: 'std-8', // Olivia Dubois
     term: 'Term 2',
@@ -1063,11 +1387,43 @@ export const INITIAL_FEE_INVOICES: FeeInvoice[] = [
       },
     ],
   },
+  {
+    id: 'inv-sch2-1',
+    schoolId: 'sch-02',
+    invoiceNo: 'ACH-INV-2026-011',
+    studentId: 'std-sch2-1',
+    term: 'Term 2',
+    academicYear: '2025/2026',
+    issuedDate: '2026-08-15',
+    dueDate: '2026-09-25',
+    totalAmount: 53000,
+    paidAmount: 30000,
+    balance: 23000,
+    status: 'partial',
+    items: [
+      { id: 'item-sch2-1', description: 'Boarding & Senior Secondary Tuition', amount: 45000, category: 'Tuition' },
+      { id: 'item-sch2-2', description: 'Science Lab & KCSE Practical Kit', amount: 8000, category: 'Laboratory' },
+    ],
+    paymentHistory: [
+      {
+        id: 'pay-sch2-1',
+        receiptNo: 'ACH-REC-9012',
+        amount: 30000,
+        date: '2026-08-29',
+        paymentMethod: 'Mobile Money',
+        payerAccount: 'M-Pesa (+254 712 889 441)',
+        payerName: 'Beatrice Njoroge',
+        notes: 'Term 2 first installment cleared at Alliance Central Bursar Desk',
+        recordedBy: 'Alliance Central Finance Office',
+      },
+    ],
+  },
 ];
 
 export const INITIAL_MESSAGE_THREADS: MessageThread[] = [
   {
     id: 'thread-std-1',
+    schoolId: 'sch-01',
     studentId: 'std-1',
     studentName: 'Liam Davis',
     parentName: 'Eleanor Davis',
@@ -1082,6 +1438,7 @@ export const INITIAL_MESSAGE_THREADS: MessageThread[] = [
   },
   {
     id: 'thread-std-3',
+    schoolId: 'sch-01',
     studentId: 'std-3',
     studentName: 'Noah Patel',
     parentName: 'Ananya Patel',
@@ -1096,6 +1453,7 @@ export const INITIAL_MESSAGE_THREADS: MessageThread[] = [
   },
   {
     id: 'thread-std-4',
+    schoolId: 'sch-01',
     studentId: 'std-4',
     studentName: 'Emma Wilson',
     parentName: 'David Wilson',
@@ -1110,6 +1468,7 @@ export const INITIAL_MESSAGE_THREADS: MessageThread[] = [
   },
   {
     id: 'thread-std-2',
+    schoolId: 'sch-01',
     studentId: 'std-2',
     studentName: 'Sophia Chen',
     parentName: 'Marcus Chen',
@@ -1124,6 +1483,7 @@ export const INITIAL_MESSAGE_THREADS: MessageThread[] = [
   },
   {
     id: 'thread-std-5',
+    schoolId: 'sch-01',
     studentId: 'std-5',
     studentName: 'Lucas Ramirez',
     parentName: 'Elena Ramirez',
@@ -1136,12 +1496,28 @@ export const INITIAL_MESSAGE_THREADS: MessageThread[] = [
     unreadCountForParent: 0,
     category: 'attendance',
   },
+  {
+    id: 'thread-std-sch2-1',
+    schoolId: 'sch-02',
+    studentId: 'std-sch2-1',
+    studentName: 'Kiprop Njoroge',
+    parentName: 'Beatrice Njoroge',
+    parentPhone: '+254 712 889 441',
+    parentEmail: 'beatrice.njoroge@alliancecentral.ac.ke',
+    grade: 'Grade 10',
+    lastMessage: 'Confirmed Kiprop has checked in for Term 2 evening preps at Alliance Central.',
+    lastMessageTime: 'Yesterday, 05:10 PM',
+    unreadCountForStaff: 0,
+    unreadCountForParent: 1,
+    category: 'academic',
+  },
 ];
 
 export const INITIAL_DIRECT_MESSAGES: DirectMessage[] = [
   // Thread 1: Liam Davis
   {
     id: 'msg-101',
+    schoolId: 'sch-01',
     threadId: 'thread-std-1',
     studentId: 'std-1',
     senderRole: 'teacher',
@@ -1153,6 +1529,7 @@ export const INITIAL_DIRECT_MESSAGES: DirectMessage[] = [
   },
   {
     id: 'msg-102',
+    schoolId: 'sch-01',
     threadId: 'thread-std-1',
     studentId: 'std-1',
     senderRole: 'parent',
@@ -1164,6 +1541,7 @@ export const INITIAL_DIRECT_MESSAGES: DirectMessage[] = [
   },
   {
     id: 'msg-103',
+    schoolId: 'sch-01',
     threadId: 'thread-std-1',
     studentId: 'std-1',
     senderRole: 'school_admin',
@@ -1175,6 +1553,7 @@ export const INITIAL_DIRECT_MESSAGES: DirectMessage[] = [
   },
   {
     id: 'msg-104',
+    schoolId: 'sch-01',
     threadId: 'thread-std-1',
     studentId: 'std-1',
     senderRole: 'parent',
@@ -1188,6 +1567,7 @@ export const INITIAL_DIRECT_MESSAGES: DirectMessage[] = [
   // Thread 3: Noah Patel
   {
     id: 'msg-301',
+    schoolId: 'sch-01',
     threadId: 'thread-std-3',
     studentId: 'std-3',
     senderRole: 'school_admin',
@@ -1199,6 +1579,7 @@ export const INITIAL_DIRECT_MESSAGES: DirectMessage[] = [
   },
   {
     id: 'msg-302',
+    schoolId: 'sch-01',
     threadId: 'thread-std-3',
     studentId: 'std-3',
     senderRole: 'parent',
@@ -1212,6 +1593,7 @@ export const INITIAL_DIRECT_MESSAGES: DirectMessage[] = [
   // Thread 4: Emma Wilson
   {
     id: 'msg-401',
+    schoolId: 'sch-01',
     threadId: 'thread-std-4',
     studentId: 'std-4',
     senderRole: 'school_admin',
@@ -1223,6 +1605,7 @@ export const INITIAL_DIRECT_MESSAGES: DirectMessage[] = [
   },
   {
     id: 'msg-402',
+    schoolId: 'sch-01',
     threadId: 'thread-std-4',
     studentId: 'std-4',
     senderRole: 'parent',
@@ -1232,11 +1615,24 @@ export const INITIAL_DIRECT_MESSAGES: DirectMessage[] = [
     isRead: true,
     category: 'fees',
   },
+  {
+    id: 'msg-sch2-1',
+    schoolId: 'sch-02',
+    threadId: 'thread-std-sch2-1',
+    studentId: 'std-sch2-1',
+    senderRole: 'teacher',
+    senderName: 'Mrs. Grace Wanjiru (Grade 10-A Class Teacher)',
+    content: 'Confirmed Kiprop has checked in for Term 2 evening preps at Alliance Central.',
+    timestamp: '2026-09-09T17:10:00Z',
+    isRead: false,
+    category: 'academic',
+  },
 ];
 
 export const INITIAL_ANNOUNCEMENTS: SchoolAnnouncement[] = [
   {
     id: 'ann-1',
+    schoolId: 'sch-01',
     title: 'Mid-Term Examination Schedule & Revision Guidelines',
     content: 'The comprehensive Mid-Term examinations for Grades 9 through 12 will commence on Monday, October 13th. Detailed subject timetables, classroom allocations, and revision materials have been uploaded to the student study repository. Daily dismissal will be at 1:30 PM during exam week.',
     author: 'Academic Dean Dr. Aris Vance',
@@ -1249,6 +1645,7 @@ export const INITIAL_ANNOUNCEMENTS: SchoolAnnouncement[] = [
   },
   {
     id: 'ann-2',
+    schoolId: 'sch-01',
     title: 'Upcoming Parent-Teacher Conference (Term 2)',
     content: 'We warmly invite all parents and guardians to our Term 2 In-Person Parent-Teacher Conference scheduled for Friday, September 25th, from 8:30 AM to 4:00 PM. Individual 15-minute appointment slots with subject instructors will open for online booking this Wednesday at 6:00 PM.',
     author: 'Principal Margaret Hastings',
@@ -1261,6 +1658,7 @@ export const INITIAL_ANNOUNCEMENTS: SchoolAnnouncement[] = [
   },
   {
     id: 'ann-3',
+    schoolId: 'sch-01',
     title: 'Annual STEM & Innovation Showcase 2026 Registration',
     content: 'Students from Grades 10 and 11 are invited to register their science, robotics, and coding projects for our Annual Innovation Showcase. Project submissions close on September 22nd. Top projects will represent the institution at the Regional State Olympiad with full sponsorship.',
     author: 'Prof. Clara Higgins',
@@ -1273,6 +1671,7 @@ export const INITIAL_ANNOUNCEMENTS: SchoolAnnouncement[] = [
   },
   {
     id: 'ann-4',
+    schoolId: 'sch-01',
     title: 'Term 2 Fee Payment Deadline & Account Reconciliation',
     content: 'Parents are respectfully reminded that the standard due date for Term 2 tuition balances is September 15, 2026. For questions regarding flexible payment schedules or bursary adjustments, please contact the accounts desk directly through the portal messaging tab.',
     author: 'Finance & Bursary Directorate',
@@ -1282,5 +1681,18 @@ export const INITIAL_ANNOUNCEMENTS: SchoolAnnouncement[] = [
     priority: 'urgent',
     tag: 'Finance',
     readByCount: 215,
+  },
+  {
+    id: 'ann-sch2-1',
+    schoolId: 'sch-02',
+    title: 'Alliance Central High School Term 2 Science Congress Notice',
+    content: 'All Grade 10 and 11 STEM stream students at Alliance Central High School should submit their County Science Congress abstracts to Mrs. Grace Wanjiru before Friday.',
+    author: 'Dr. Samuel Kipchoge',
+    authorRole: 'Principal, Alliance Central High School',
+    date: '2026-09-09',
+    targetAudience: 'Grade 10',
+    priority: 'important',
+    tag: 'Academic',
+    readByCount: 68,
   },
 ];

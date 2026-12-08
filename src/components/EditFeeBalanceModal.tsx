@@ -2,13 +2,8 @@ import React, { useState } from 'react';
 import { useSchool } from '../context/SchoolContext';
 import {
   X,
-  CreditCard,
   CheckCircle2,
-  AlertCircle,
   Save,
-  Send,
-  Building,
-  Sliders,
   Calendar,
   FileEdit,
   Percent,
@@ -28,13 +23,18 @@ export const EditFeeBalanceModal: React.FC<EditFeeBalanceModalProps> = ({
   onSuccess,
 }) => {
   const {
-    invoices,
-    students,
+    accessibleInvoices: invoices,
+    accessibleStudents: students,
     editStudentFeeBalance,
     updateFeeInvoiceDetails,
     sendAutomatedNoticeToParent,
     currentUser,
+    activeRole,
+    activeDivision,
+    isDirectorateAdmin,
   } = useSchool();
+
+  const canEditFees = isDirectorateAdmin || (activeRole === 'staff' && activeDivision === 'finance');
 
   const [selectedInvoiceId, setSelectedInvoiceId] = useState<string>(
     invoiceId || invoices[0]?.id || ''
@@ -54,6 +54,30 @@ export const EditFeeBalanceModal: React.FC<EditFeeBalanceModalProps> = ({
   );
   const [notifyParent, setNotifyParent] = useState<boolean>(true);
   const [isSaved, setIsSaved] = useState<boolean>(false);
+
+  if (!canEditFees || (invoiceId && !selectedInvoice) || !selectedInvoice || !student) {
+    return (
+      <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4">
+        <div className="bg-white w-full max-w-md rounded-2xl shadow-2xl border border-slate-200 p-6 text-center space-y-4">
+          <div className="w-12 h-12 rounded-2xl bg-rose-100 text-rose-700 flex items-center justify-center mx-auto">
+            <FileEdit className="w-6 h-6" />
+          </div>
+          <h3 className="text-base font-bold text-slate-900">Access Denied (403)</h3>
+          <p className="text-xs text-slate-500">
+            Fee balance adjustments are restricted to authorized Finance Department staff within their assigned school.
+          </p>
+          <button
+            type="button"
+            onClick={onClose}
+            className="inline-flex items-center space-x-1.5 px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-semibold transition-colors"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" />
+            <span>Back</span>
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   // When invoice selection changes
   const handleSelectInvoice = (newId: string) => {
@@ -100,7 +124,7 @@ export const EditFeeBalanceModal: React.FC<EditFeeBalanceModalProps> = ({
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedInvoice) return;
+    if (!canEditFees || !selectedInvoice) return;
 
     // Call context to update fee details & balance
     updateFeeInvoiceDetails(selectedInvoice.id, {
@@ -208,10 +232,12 @@ export const EditFeeBalanceModal: React.FC<EditFeeBalanceModalProps> = ({
             </div>
             <div className="pt-2 flex justify-center space-x-3">
               <button
+                type="button"
                 onClick={onClose}
-                className="px-5 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-xl shadow-sm transition"
+                className="px-5 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-xl shadow-sm transition inline-flex items-center space-x-1.5"
               >
-                Done & Return to Ledger
+                <ArrowLeft className="w-3.5 h-3.5" />
+                <span>Back to Ledger</span>
               </button>
             </div>
           </div>

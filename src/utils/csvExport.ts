@@ -1,6 +1,6 @@
 import { Student, DailyAttendanceEntry } from '../types';
 
-export interface AttendanceSummaryExportData {
+interface AttendanceSummaryExportData {
   schoolName: string;
   className: string;
   teacherName: string;

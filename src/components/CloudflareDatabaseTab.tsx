@@ -48,9 +48,13 @@ export const CloudflareDatabaseTab: React.FC = () => {
     academicRecords,
     announcements,
     currentSchool,
+    currentUser,
+    adminSession,
     logSecurityEvent,
     pullFromCloudflare,
   } = useSchool();
+
+  const verifiedActorEmail = adminSession?.adminEmail || currentUser?.email || 'authenticated-admin';
 
   // Config State
   const [config, setConfig] = useState<CloudflareConfigStatus>({
@@ -155,7 +159,7 @@ export const CloudflareDatabaseTab: React.FC = () => {
         logSecurityEvent({
           eventType: 'SETTINGS_UPDATE',
           severity: 'info',
-          actorEmail: 'admin@shule101.ac.ke',
+          actorEmail: verifiedActorEmail,
           targetResource: '/api/cloudflare/test',
           details: `Cloudflare D1 (SQLite) connection verified in ${result.latencyMs}ms`,
           status: 'success',
@@ -196,7 +200,7 @@ export const CloudflareDatabaseTab: React.FC = () => {
       logSecurityEvent({
         eventType: 'SETTINGS_UPDATE',
         severity: 'info',
-        actorEmail: 'admin@shule101.ac.ke',
+        actorEmail: verifiedActorEmail,
         targetResource: '/api/cloudflare/config',
         details: 'Cloudflare D1 SQLite connection parameters updated',
         status: 'success',

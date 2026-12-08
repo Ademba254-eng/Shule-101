@@ -1,18 +1,13 @@
 import React, { useState } from 'react';
 import { useSchool } from '../context/SchoolContext';
 import {
-  User,
   Award,
   CalendarCheck,
   CreditCard,
-  MessageSquare,
   FileText,
   Send,
   CheckCircle2,
-  AlertCircle,
   Megaphone,
-  Printer,
-  ChevronRight,
   Download,
   FileDown,
   Loader2,
@@ -20,7 +15,6 @@ import {
   Receipt,
   Building2,
   FileSpreadsheet,
-  ArrowDownToLine,
   ShieldCheck,
 } from 'lucide-react';
 import {
@@ -47,19 +41,20 @@ export const ParentPortalView: React.FC<ParentPortalViewProps> = ({
   onOpenFeeStatement,
 }) => {
   const {
-    students,
-    academicRecords,
-    attendance,
-    invoices,
-    threads,
-    messages,
-    announcements,
+    accessibleStudents: students,
+    accessibleAcademicRecords: academicRecords,
+    accessibleAttendance: attendance,
+    accessibleInvoices: invoices,
+    accessibleThreads: threads,
+    accessibleMessages: messages,
+    accessibleAnnouncements: announcements,
     sendDirectMessage,
     getStudentAttendanceRate,
+    getStudentAcademicRecord,
   } = useSchool();
 
-  // Active student in parent view (default Liam Davis, but parent can switch)
-  const [activeChildId, setActiveChildId] = useState<string>(students[0]?.id || 'std-1');
+  // Active student in parent view (strictly constrained to verified linked children)
+  const [activeChildId, setActiveChildId] = useState<string>(students[0]?.id || '');
   const [chatMessage, setChatMessage] = useState('');
   const [isDownloadingPdf, setIsDownloadingPdf] = useState(false);
   const [downloadSuccessMessage, setDownloadSuccessMessage] = useState(false);
@@ -70,14 +65,23 @@ export const ParentPortalView: React.FC<ParentPortalViewProps> = ({
   const [downloadingReceiptId, setDownloadingReceiptId] = useState<string | null>(null);
   const [selectedStatementStudentId, setSelectedStatementStudentId] = useState<string | null>(null);
 
+  React.useEffect(() => {
+    const nextId = students[0]?.id || '';
+    if (!students.some((s) => s.id === activeChildId)) {
+      setActiveChildId(nextId);
+    }
+  }, [students, activeChildId]);
+
   const child = students.find((s) => s.id === activeChildId) || students[0];
-  const academic = child ? academicRecords.find((r) => r.studentId === child.id) : undefined;
+  const academic = child
+    ? academicRecords.find((r) => r.studentId === child.id) || getStudentAcademicRecord(child.id)
+    : undefined;
   const childAttendance = child ? attendance.filter((a) => a.studentId === child.id) : [];
   const childInvoices = child ? invoices.filter((i) => i.studentId === child.id) : [];
   const invoice = childInvoices[0];
   const thread = child ? threads.find((t) => t.studentId === child.id) : undefined;
   const threadMessages = thread ? messages.filter((m) => m.threadId === thread.id) : [];
-  const attendanceRate = child ? getStudentAttendanceRate(child.id) : 98;
+  const attendanceRate = child ? getStudentAttendanceRate(child.id) : 0;
 
   // Today's attendance
   const todayEntry = childAttendance.find((a) => a.date === '2026-09-10');
@@ -185,6 +189,20 @@ export const ParentPortalView: React.FC<ParentPortalViewProps> = ({
       setSelectedStatementStudentId(studentId);
     }
   };
+
+  if (!child) {
+    return (
+      <div className="bg-white rounded-2xl border border-slate-200 p-8 text-center shadow-2xs space-y-3">
+        <div className="w-12 h-12 rounded-2xl bg-slate-100 text-slate-600 flex items-center justify-center mx-auto">
+          <ShieldCheck className="w-6 h-6" />
+        </div>
+        <h2 className="text-lg font-bold text-slate-900">No Verified Children Linked</h2>
+        <p className="text-xs text-slate-500 max-w-md mx-auto">
+          Your parent account currently has no active verified student links in this school. Please contact your school administrator to verify and link your child&apos;s enrollment record.
+        </p>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-6">

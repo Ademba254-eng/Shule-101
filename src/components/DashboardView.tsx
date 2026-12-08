@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { useSchool } from '../context/SchoolContext';
 import {
   Users,
@@ -9,21 +9,16 @@ import {
   Send,
   MessageSquare,
   CheckCircle2,
-  Clock,
   ArrowUpRight,
   Megaphone,
-  TrendingUp,
-  FileSpreadsheet,
-  BookOpen,
-  GraduationCap,
   Edit3,
+  X,
 } from 'lucide-react';
 
 interface DashboardViewProps {
   onNavigate?: (tab: string) => void;
   onNavigateToTab?: (tab: string) => void;
   onOpenPaymentModal?: (invoiceId?: string) => void;
-  onOpenReportCard?: (studentId: string) => void;
   onOpenStudentDetail?: (studentId: string) => void;
 }
 
@@ -31,7 +26,6 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   onNavigate,
   onNavigateToTab,
   onOpenPaymentModal = (_invoiceId?: string) => {},
-  onOpenReportCard = (_studentId: string) => {},
   onOpenStudentDetail = (_studentId: string) => {},
 }) => {
   const handleNav = (tab: string) => {
@@ -42,32 +36,32 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     }
   };
   const {
-    students,
     accessibleStudents,
+    activeRole,
     activeDivision,
     assignedClass,
+    isDirectorateAdmin,
     currentSchool,
-    currentUser,
     stats,
-    attendance,
+    accessibleAttendance,
     selectedDate,
-    invoices,
-    threads,
-    announcements,
+    accessibleInvoices,
+    accessibleThreads,
+    accessibleAnnouncements,
     sendAutomatedNoticeToParent,
-    getStudentAttendanceRate,
   } = useSchool();
 
-  const isTeacher = activeDivision === 'teacher';
+  const isTeacher = activeDivision === 'teacher' && !isDirectorateAdmin;
   const isFinance = activeDivision === 'finance';
   const isPrincipal = activeDivision === 'principal';
+  const [toastNotice, setToastNotice] = useState<string | null>(null);
 
-  // Find today's absences or tardiness
-  const todayRecords = attendance.filter((a) => a.date === selectedDate);
+  // Find today's absences or tardiness strictly within accessible scope
+  const todayRecords = accessibleAttendance.filter((a) => a.date === selectedDate);
   const flaggedToday = todayRecords
     .filter((a) => a.status === 'absent' || a.status === 'late')
     .map((rec) => {
-      const student = students.find((s) => s.id === rec.studentId);
+      const student = accessibleStudents.find((s) => s.id === rec.studentId);
       return {
         ...rec,
         student,
@@ -75,13 +69,31 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     })
     .filter((item) => item.student !== undefined);
 
-  // Find overdue or high outstanding invoices
-  const pendingInvoices = invoices
-    .filter((inv) => inv.status === 'overdue' || (inv.status === 'partial' && inv.balance > 500))
-    .slice(0, 4);
+  // Find overdue or high outstanding invoices (hidden from Teachers)
+  const pendingInvoices = isTeacher
+    ? []
+    : accessibleInvoices
+        .filter((inv) => inv.status === 'overdue' || (inv.status === 'partial' && inv.balance > 500))
+        .slice(0, 4);
 
   return (
     <div className="space-y-6">
+      {toastNotice && (
+        <div className="bg-emerald-600 text-white px-4 py-2.5 rounded-xl text-xs font-semibold flex items-center justify-between shadow-xs">
+          <div className="flex items-center space-x-2">
+            <CheckCircle2 className="w-4 h-4 text-emerald-200 flex-shrink-0" />
+            <span>{toastNotice}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setToastNotice(null)}
+            className="p-1 hover:bg-emerald-700 rounded-lg text-emerald-100 hover:text-white"
+            aria-label="Dismiss notification"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
       {/* Top Banner with Today's Date and Quick Overview */}
       <div className="bg-gradient-to-r from-slate-900 via-slate-800 to-indigo-950 rounded-2xl p-6 text-white shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
@@ -121,7 +133,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               : isFinance
               ? 'Institutional financial reconciliation: manage student fee structures, adjust invoice balances, issue bursaries, and record receipts.'
               : isPrincipal
-              ? `Complete institutional oversight of all ${students.length} pupils in ${currentSchool?.name || 'the school'}, academic benchmarks, attendance metrics, and fee balances.`
+              ? `Complete institutional oversight of all ${accessibleStudents.length} pupils in ${currentSchool?.name || 'the school'}, academic benchmarks, attendance metrics, and fee balances.`
               : 'Real-time monitoring of academic grading, daily roll-call attendance, fee reconciliation, and bidirectional parent communication.'}
           </p>
         </div>
@@ -178,7 +190,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 className="inline-flex items-center space-x-1.5 px-3.5 py-2 bg-purple-600 hover:bg-purple-500 text-white rounded-xl text-xs font-semibold shadow-xs transition-colors"
               >
                 <Users className="w-4 h-4" />
-                <span>View All Pupils ({students.length})</span>
+                <span>View All Pupils ({accessibleStudents.length})</span>
               </button>
               <button
                 id="dash-quick-performance-principal"
@@ -203,7 +215,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       </div>
 
       {/* Primary KPI Metrics Grid */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      <div className={`grid grid-cols-1 sm:grid-cols-2 ${isTeacher ? 'lg:grid-cols-3' : 'lg:grid-cols-4'} gap-4`}>
         {/* Metric 1: Students */}
         <div className="bg-white rounded-xl border border-slate-200/80 p-5 shadow-2xs">
           <div className="flex items-center justify-between">
@@ -218,7 +230,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               Active Enrollees
             </span>
           </div>
-          <p className="mt-1 text-xs text-slate-500">Across Grades 9 to 12 • 4 Cohorts</p>
+          <p className="mt-1 text-xs text-slate-500">Scoped to your authorized cohort</p>
         </div>
 
         {/* Metric 2: Attendance */}
@@ -243,24 +255,26 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </div>
         </div>
 
-        {/* Metric 3: Fee Collection */}
-        <div className="bg-white rounded-xl border border-slate-200/80 p-5 shadow-2xs">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Fee Collection</span>
-            <div className="w-9 h-9 rounded-lg bg-amber-50 text-amber-600 flex items-center justify-center">
-              <CreditCard className="w-5 h-5" />
+        {/* Metric 3: Fee Collection (Restricted: Hidden from Teachers) */}
+        {!isTeacher && (
+          <div className="bg-white rounded-xl border border-slate-200/80 p-5 shadow-2xs">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Fee Collection</span>
+              <div className="w-9 h-9 rounded-lg bg-amber-50 text-amber-600 flex items-center justify-center">
+                <CreditCard className="w-5 h-5" />
+              </div>
             </div>
+            <div className="mt-3 flex items-baseline justify-between">
+              <div className="text-2xl font-bold text-slate-900">KSh {stats.totalFeesCollected.toLocaleString()}</div>
+              <span className="text-xs font-semibold text-amber-700 bg-amber-50 px-2 py-0.5 rounded-full border border-amber-200">
+                {stats.collectionRate}% Paid
+              </span>
+            </div>
+            <p className="mt-1 text-xs text-slate-500">
+              KSh {stats.totalFeesOutstanding.toLocaleString()} Outstanding Balance
+            </p>
           </div>
-          <div className="mt-3 flex items-baseline justify-between">
-            <div className="text-2xl font-bold text-slate-900">KSh {stats.totalFeesCollected.toLocaleString()}</div>
-            <span className="text-xs font-semibold text-amber-700 bg-amber-50 px-2 py-0.5 rounded-full border border-amber-200">
-              {stats.collectionRate}% Paid
-            </span>
-          </div>
-          <p className="mt-1 text-xs text-slate-500">
-            KSh {stats.totalFeesOutstanding.toLocaleString()} Outstanding Balance
-          </p>
-        </div>
+        )}
 
         {/* Metric 4: Academic Performance */}
         <div className="bg-white rounded-xl border border-slate-200/80 p-5 shadow-2xs">
@@ -345,7 +359,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                         onClick={() => {
                           if (item.student) {
                             sendAutomatedNoticeToParent(item.student.id, 'attendance_alert');
-                            alert(`Attendance alert notice sent to ${item.student.guardian.name} for ${item.student.firstName}!`);
+                            setToastNotice(`Attendance alert notice sent to ${item.student.guardian.name} for ${item.student.firstName}!`);
+                            setTimeout(() => setToastNotice(null), 5000);
                           }
                         }}
                         className="inline-flex items-center space-x-1 px-3 py-1.5 rounded-lg text-xs font-semibold bg-indigo-50 text-indigo-700 hover:bg-indigo-100 border border-indigo-200 transition-colors"
@@ -367,77 +382,78 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             )}
           </div>
 
-          {/* Section: Fee Collection & Overdue Invoices */}
-          <div className="bg-white rounded-xl border border-slate-200 shadow-2xs overflow-hidden">
-            <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
-              <div className="flex items-center space-x-2">
-                <CreditCard className="w-4 h-4 text-indigo-600" />
-                <h2 className="text-sm font-bold text-slate-900">Fee Payment Follow-Up</h2>
+          {/* Section: Fee Collection & Overdue Invoices (Restricted: Hidden from Teachers) */}
+          {!isTeacher && (
+            <div className="bg-white rounded-xl border border-slate-200 shadow-2xs overflow-hidden">
+              <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
+                <div className="flex items-center space-x-2">
+                  <CreditCard className="w-4 h-4 text-indigo-600" />
+                  <h2 className="text-sm font-bold text-slate-900">Fee Payment Follow-Up</h2>
+                </div>
+                <button
+                  onClick={() => handleNav('fees')}
+                  className="text-xs font-semibold text-indigo-600 hover:text-indigo-800 flex items-center space-x-1"
+                >
+                  <span>All Invoices</span>
+                  <ArrowUpRight className="w-3.5 h-3.5" />
+                </button>
               </div>
-              <button
-                onClick={() => handleNav('fees')}
-                className="text-xs font-semibold text-indigo-600 hover:text-indigo-800 flex items-center space-x-1"
-              >
-                <span>All Invoices</span>
-                <ArrowUpRight className="w-3.5 h-3.5" />
-              </button>
-            </div>
 
-            <div className="divide-y divide-slate-100">
-              {pendingInvoices.map((inv) => {
-                const student = students.find((s) => s.id === inv.studentId);
-                return (
-                  <div key={inv.id} className="p-4 flex items-center justify-between hover:bg-slate-50/80 transition-colors">
-                    <div>
-                      <div className="flex items-center space-x-2">
-                        <span className="font-semibold text-sm text-slate-900">
-                          {student?.firstName} {student?.lastName}
-                        </span>
-                        <span className="text-xs text-slate-500 font-mono">({inv.invoiceNo})</span>
-                        <span
-                          className={`px-2 py-0.5 rounded-full text-[11px] font-semibold uppercase ${
-                            inv.status === 'overdue'
-                              ? 'bg-rose-100 text-rose-800'
-                              : 'bg-amber-100 text-amber-800'
-                          }`}
-                        >
-                          {inv.status}
-                        </span>
+              <div className="divide-y divide-slate-100">
+                {pendingInvoices.map((inv) => {
+                  const student = accessibleStudents.find((s) => s.id === inv.studentId);
+                  return (
+                    <div key={inv.id} className="p-4 flex items-center justify-between hover:bg-slate-50/80 transition-colors">
+                      <div>
+                        <div className="flex items-center space-x-2">
+                          <span className="font-semibold text-sm text-slate-900">
+                            {student?.firstName} {student?.lastName}
+                          </span>
+                          <span className="text-xs text-slate-500 font-mono">({inv.invoiceNo})</span>
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-[11px] font-semibold uppercase ${
+                              inv.status === 'overdue'
+                                ? 'bg-rose-100 text-rose-800'
+                                : 'bg-amber-100 text-amber-800'
+                            }`}
+                          >
+                            {inv.status}
+                          </span>
+                        </div>
+                        <p className="text-xs text-slate-500 mt-0.5">
+                          Due: {inv.dueDate} • Total: KSh {inv.totalAmount.toLocaleString()} •{' '}
+                          <strong className="text-slate-800">Balance: KSh {inv.balance.toLocaleString()}</strong>
+                        </p>
                       </div>
-                      <p className="text-xs text-slate-500 mt-0.5">
-                        Due: {inv.dueDate} • Total: KSh {inv.totalAmount.toLocaleString()} •{' '}
-                        <strong className="text-slate-800">Balance: KSh {inv.balance.toLocaleString()}</strong>
-                      </p>
-                    </div>
 
-                    <div className="flex items-center space-x-2">
-                      <button
-                        id={`remind-fee-${inv.id}`}
-                        onClick={() => {
-                          sendAutomatedNoticeToParent(inv.studentId, 'fee_reminder');
-                          alert(`Fee reminder sent to parent for ${student?.firstName}'s pending balance of KSh ${inv.balance.toLocaleString()}!`);
-                        }}
-                        className="inline-flex items-center space-x-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 transition-colors"
-                        title="Send Fee Reminder Message to Parent"
-                      >
-                        <Send className="w-3 h-3 text-indigo-600" />
-                        <span>Send Reminder</span>
-                      </button>
-                      {isFinance && (
+                      <div className="flex items-center space-x-2">
                         <button
-                          id={`pay-fee-btn-${inv.id}`}
-                          onClick={() => onOpenPaymentModal(inv.id)}
-                          className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white shadow-2xs transition-colors"
+                          id={`remind-fee-${inv.id}`}
+                          onClick={() => {
+                            sendAutomatedNoticeToParent(inv.studentId, 'fee_reminder');
+                          }}
+                          className="inline-flex items-center space-x-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 transition-colors"
+                          title="Send Fee Reminder Message to Parent"
                         >
-                          Record Payment
+                          <Send className="w-3 h-3 text-indigo-600" />
+                          <span>Send Reminder</span>
                         </button>
-                      )}
+                        {isFinance && (
+                          <button
+                            id={`pay-fee-btn-${inv.id}`}
+                            onClick={() => onOpenPaymentModal(inv.id)}
+                            className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white shadow-2xs transition-colors"
+                          >
+                            Record Payment
+                          </button>
+                        )}
+                      </div>
                     </div>
-                  </div>
-                );
-              })}
+                  );
+                })}
+              </div>
             </div>
-          </div>
+          )}
         </div>
 
         {/* Right 1 Column: Parent Messaging & School Circulars */}
@@ -458,7 +474,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             </div>
 
             <div className="divide-y divide-slate-100">
-              {threads.slice(0, 4).map((thread) => (
+              {accessibleThreads.slice(0, 4).map((thread) => (
                 <div
                   key={thread.id}
                   onClick={() => handleNav('messaging')}
@@ -484,16 +500,18 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 <Megaphone className="w-4 h-4 text-indigo-600" />
                 <h2 className="text-sm font-bold text-slate-900">Active Circulars</h2>
               </div>
-              <button
-                onClick={() => handleNav('messaging')}
-                className="text-xs font-semibold text-indigo-600 hover:text-indigo-800"
-              >
-                + New Circular
-              </button>
+              {(activeRole === 'staff' || isDirectorateAdmin) && (
+                <button
+                  onClick={() => handleNav('messaging')}
+                  className="text-xs font-semibold text-indigo-600 hover:text-indigo-800"
+                >
+                  + New Circular
+                </button>
+              )}
             </div>
 
             <div className="p-4 space-y-3">
-              {announcements.slice(0, 3).map((ann) => (
+              {accessibleAnnouncements.slice(0, 3).map((ann) => (
                 <div key={ann.id} className="p-3 rounded-lg bg-slate-50 border border-slate-200/70">
                   <div className="flex items-center justify-between">
                     <span

@@ -6,13 +6,40 @@
  * on Vercel) or the local Express /api/cloudflare/* proxy in development.
  */
 
+import { getCurrentFirebaseIdToken } from '../firebase';
+
 const RUNTIME_API_BASE_KEY = 'shule101_api_base_url';
+
+async function buildAuthHeaders(extra: Record<string, string> = {}): Promise<Record<string, string>> {
+  const token = await getCurrentFirebaseIdToken();
+  return token
+    ? {
+        ...extra,
+        Authorization: `Bearer ${token}`,
+      }
+    : { ...extra };
+}
 
 function normalizeBaseUrl(rawUrl: string): string {
   const trimmed = (rawUrl || '').trim().replace(/\/+$/, '');
   if (!trimmed) return '';
-  if (/^https?:\/\//i.test(trimmed)) return trimmed;
-  return `https://${trimmed}`;
+  const candidate = /^https?:\/\//i.test(trimmed)
+    ? trimmed
+    : trimmed.includes('://')
+    ? ''
+    : `https://${trimmed}`;
+  if (!candidate) return '';
+  try {
+    const parsed = new URL(candidate);
+    const host = parsed.hostname.toLowerCase();
+    const isLocal = host === 'localhost' || host === '127.0.0.1';
+    if (parsed.protocol === 'https:' || (parsed.protocol === 'http:' && isLocal)) {
+      return parsed.toString().replace(/\/+$/, '');
+    }
+    return '';
+  } catch {
+    return '';
+  }
 }
 
 export function getApiBaseUrl(): string {
@@ -79,7 +106,7 @@ export interface CloudflareTestResult {
   rawErrors?: any[];
 }
 
-export interface CloudflareSyncResult {
+interface CloudflareSyncResult {
   success: boolean;
   mode?: string;
   persistedToCloudflare?: boolean;
@@ -96,7 +123,7 @@ export interface CloudflareSyncResult {
   error?: string;
 }
 
-export interface CloudflarePullResult {
+interface CloudflarePullResult {
   success: boolean;
   configured: boolean;
   mode: string;
@@ -127,7 +154,8 @@ export interface CloudflareQueryResult {
 // 1. Fetch current Cloudflare configuration & status
 export async function getCloudflareConfig(): Promise<CloudflareConfigStatus> {
   try {
-    const res = await fetch(apiUrl('/api/cloudflare/config'));
+    const headers = await buildAuthHeaders({ Accept: 'application/json' });
+    const res = await fetch(apiUrl('/api/cloudflare/config'), { headers });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     return await safeParseJson(res);
   } catch (err: any) {
@@ -156,9 +184,10 @@ export async function updateCloudflareConfig(payload: {
   databaseName?: string;
   autoSync?: boolean;
 }): Promise<CloudflareConfigStatus> {
+  const headers = await buildAuthHeaders({ 'Content-Type': 'application/json' });
   const res = await fetch(apiUrl('/api/cloudflare/config'), {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers,
     body: JSON.stringify(payload),
   });
   const data = await safeParseJson(res);
@@ -169,9 +198,10 @@ export async function updateCloudflareConfig(payload: {
 // 3. Test Cloudflare edge connection
 export async function testCloudflareConnection(): Promise<CloudflareTestResult> {
   try {
+    const headers = await buildAuthHeaders({ 'Content-Type': 'application/json' });
     const res = await fetch(apiUrl('/api/cloudflare/test'), {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
     });
     return await safeParseJson(res);
   } catch (err: any) {
@@ -192,9 +222,10 @@ export async function initCloudflareSchema(): Promise<{
   error?: string;
 }> {
   try {
+    const headers = await buildAuthHeaders({ 'Content-Type': 'application/json' });
     const res = await fetch(apiUrl('/api/cloudflare/init-schema'), {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
     });
     return await safeParseJson(res);
   } catch (err: any) {
@@ -209,9 +240,10 @@ export async function initCloudflareSchema(): Promise<{
 // 5. Two-way sync pull: load records from Cloudflare D1 edge database
 export async function pullDatabaseFromCloudflare(): Promise<CloudflarePullResult> {
   try {
+    const headers = await buildAuthHeaders({ Accept: 'application/json' });
     const res = await fetch(apiUrl('/api/cloudflare/sync/pull'), {
       method: 'GET',
-      headers: { Accept: 'application/json' },
+      headers,
     });
     const data = await safeParseJson(res);
     if (!res.ok) {
@@ -245,9 +277,10 @@ export async function syncDatabaseToCloudflare(data: {
   school?: any;
 }): Promise<CloudflareSyncResult> {
   try {
+    const headers = await buildAuthHeaders({ 'Content-Type': 'application/json' });
     const res = await fetch(apiUrl('/api/cloudflare/sync/push'), {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify(data),
     });
     const parsed = await safeParseJson(res);
@@ -276,9 +309,10 @@ export async function syncDatabaseToCloudflare(data: {
 // 7. Execute SQL Query Console against Cloudflare D1
 export async function queryCloudflareDatabase(sql: string): Promise<CloudflareQueryResult> {
   try {
+    const headers = await buildAuthHeaders({ 'Content-Type': 'application/json' });
     const res = await fetch(apiUrl('/api/cloudflare/query'), {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify({ sql }),
     });
     return await safeParseJson(res);
@@ -297,7 +331,8 @@ export async function getCloudflareSchemaSql(): Promise<{
   wranglerToml: string;
 }> {
   try {
-    const res = await fetch(apiUrl('/api/cloudflare/schema-sql'));
+    const headers = await buildAuthHeaders({ Accept: 'application/json' });
+    const res = await fetch(apiUrl('/api/cloudflare/schema-sql'), { headers });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await safeParseJson(res);
     return {
@@ -312,7 +347,7 @@ export async function getCloudflareSchemaSql(): Promise<{
   }
 }
 
-export interface SQLiteColumnInfo {
+interface SQLiteColumnInfo {
   name: string;
   type: string;
   pk: boolean;
@@ -328,7 +363,7 @@ export interface SQLiteTableInfo {
   rowCount: number;
 }
 
-export interface CloudflareTablesResponse {
+interface CloudflareTablesResponse {
   success: boolean;
   engine: string;
   databaseName: string;
@@ -340,7 +375,8 @@ export interface CloudflareTablesResponse {
 // 9. Fetch SQLite Table Schema & Column Introspection from Cloudflare D1
 export async function getCloudflareTablesInfo(): Promise<CloudflareTablesResponse> {
   try {
-    const res = await fetch(apiUrl('/api/cloudflare/tables'));
+    const headers = await buildAuthHeaders({ Accept: 'application/json' });
+    const res = await fetch(apiUrl('/api/cloudflare/tables'), { headers });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     return await safeParseJson(res);
   } catch {

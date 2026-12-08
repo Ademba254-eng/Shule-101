@@ -1265,7 +1265,7 @@ export const generateAndDownloadSingleReceiptPDF = (
   saveCompressedJsPdf(pdf, fileName);
 };
 
-export interface AttendanceSummaryPdfOptions {
+interface AttendanceSummaryPdfOptions {
   schoolName: string;
   className: string;
   teacherName: string;
@@ -1458,7 +1458,6 @@ export const generateAndDownloadAttendanceSummaryPDF = (options: AttendanceSumma
         : status === 'late'
         ? 'Arrived on Campus (Tardy)'
         : 'Excused Leave');
-    const emergencyContact = `${student.guardian.name} (${student.guardian.relation.slice(0, 3)}) • ${student.guardian.phone}`;
     const notes = rec?.emergencyNotes || rec?.notes || (rec?.reportedBy ? `By: ${rec.reportedBy}` : '—');
 
     // Check if new page is needed (row height ~ 22pt, leave 55pt for footer / signoff)

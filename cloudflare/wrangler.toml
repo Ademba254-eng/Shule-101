@@ -20,5 +20,5 @@ APP_NAME = "Shule 101"
 DATABASE_NAME = "shule101-db"
 
 # CORS Configuration for Frontend (e.g. Vercel)
-# Replace "*" with your frontend URL once deployed (e.g. "https://shule101.vercel.app,https://*.vercel.app")
-ALLOWED_ORIGIN = "*"
+# Set to your explicit frontend origin(s) once deployed (e.g. "https://shule101.vercel.app,https://*.vercel.app")
+ALLOWED_ORIGIN = ""

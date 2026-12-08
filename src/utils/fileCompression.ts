@@ -2,7 +2,7 @@ import { PDFDocument } from 'pdf-lib';
 import jsPDF from 'jspdf';
 
 export const MAX_STORAGE_LIMIT_BYTES = 2 * 1024 * 1024; // 2 MB = 2,097,152 bytes
-export const SAFE_TARGET_BYTES = 1.9 * 1024 * 1024; // 1.9 MB safety margin
+const SAFE_TARGET_BYTES = 1.9 * 1024 * 1024; // 1.9 MB safety margin
 
 export interface CompressedFileResult {
   file: File;
@@ -26,7 +26,7 @@ export interface CompressedFileResult {
 /**
  * Human-readable byte formatting (e.g. 420 KB, 1.8 MB).
  */
-export const formatBytes = (bytes: number, decimals: number = 1): string => {
+const formatBytes = (bytes: number, decimals: number = 1): string => {
   if (bytes === 0) return '0 B';
   const k = 1024;
   const dm = decimals < 0 ? 0 : decimals;
@@ -39,7 +39,7 @@ export const formatBytes = (bytes: number, decimals: number = 1): string => {
  * Compresses an image file to strictly less than 2MB using HTML5 Canvas & high-fidelity JPEG compression.
  * Preserves high sharpness for document text, receipts, timestamps, and signatures.
  */
-export const compressImage = async (
+const compressImage = async (
   fileOrBlob: File | Blob,
   fileName: string = 'compressed_image.jpg',
   maxBytes: number = SAFE_TARGET_BYTES
@@ -173,7 +173,7 @@ export const compressImage = async (
  * Compresses and optimizes a PDF file using pdf-lib object stream compression & deflate compaction.
  * Guarantees result is under 2MB.
  */
-export const compressPDF = async (
+const compressPDF = async (
   fileOrBlob: File | Blob,
   fileName: string = 'document.pdf',
   maxBytes: number = SAFE_TARGET_BYTES

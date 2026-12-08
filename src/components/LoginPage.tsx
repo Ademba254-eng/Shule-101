@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useMemo, useRef, useEffect } from 'react';
+import React, { useState, useMemo, useRef, useEffect, lazy, Suspense } from 'react';
 import {
   GraduationCap,
   Lock,
@@ -17,34 +17,39 @@ import {
   AlertCircle,
   HelpCircle,
   School,
-  X,
-  Search,
-  Building2,
-  MapPin,
-  Check,
-  ChevronDown,
   BookOpen,
   Briefcase,
-  Award,
-  CalendarCheck,
   CreditCard,
   ArrowLeft,
+  UserPlus,
+  User,
+  Phone,
 } from 'lucide-react';
 import { Shule101Logo } from './Shule101Logo';
 import { useSchool } from '../context/SchoolContext';
 import { DEMO_ACCOUNTS } from '../data/authAccounts';
 import { UserAccount, RegisteredSchool, StaffDivision } from '../types';
+import {
+  registerWithFirebaseEmail,
+  signInWithFirebaseEmail,
+  signInWithFirebaseGoogle,
+  sendFirebasePasswordReset,
+  mapFirebaseAuthError,
+} from '../firebase';
+const LegalDocumentsModal = lazy(() =>
+  import('./LegalDocumentsModal').then((m) => ({ default: m.LegalDocumentsModal }))
+);
 
-interface LoginPageProps {
-  onOpenAdmin2FA?: (email?: string) => void;
-  onNavigateAdminUrl?: () => void;
-}
-
-export const LoginPage: React.FC<LoginPageProps> = ({
-  onOpenAdmin2FA,
-  onNavigateAdminUrl,
-}) => {
-  const { login, students, registeredSchools, currentSchool, systemUsers, parentStudentMappings } = useSchool();
+export const LoginPage: React.FC = () => {
+  const {
+    login,
+    students,
+    registeredSchools,
+    currentSchool,
+    systemUsers,
+    parentStudentMappings,
+    recordLegalConsentAcceptance,
+  } = useSchool();
 
   // Selected Registered School state
   const [selectedSchool, setSelectedSchool] = useState<RegisteredSchool | null>(
@@ -62,18 +67,32 @@ export const LoginPage: React.FC<LoginPageProps> = ({
   const [selectedDivision, setSelectedDivision] = useState<StaffDivision>('teacher');
   const [assignedClassChoice, setAssignedClassChoice] = useState<string>('Grade 10-A');
 
+  // Auth mode: 'signin' vs 'register'
+  const [authMode, setAuthMode] = useState<'signin' | 'register'>('signin');
+
   // Form fields
+  const [fullName, setFullName] = useState<string>('');
+  const [phoneNumber, setPhoneNumber] = useState<string>('');
   const [identifier, setIdentifier] = useState<string>('teacher.mwangi@shule101.edu');
   const [password, setPassword] = useState<string>('shule2026');
+  const [confirmPassword, setConfirmPassword] = useState<string>('');
   const [showPassword, setShowPassword] = useState<boolean>(false);
   const [rememberMe, setRememberMe] = useState<boolean>(true);
   const [isLoading, setIsLoading] = useState<boolean>(false);
+  const [isGoogleLoading, setIsGoogleLoading] = useState<boolean>(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [successNotice, setSuccessNotice] = useState<string | null>(null);
 
   // Forgot password modal
   const [isForgotModalOpen, setIsForgotModalOpen] = useState<boolean>(false);
   const [forgotEmail, setForgotEmail] = useState<string>('');
   const [forgotSuccess, setForgotSuccess] = useState<boolean>(false);
+  const [forgotLoading, setForgotLoading] = useState<boolean>(false);
+  const [forgotError, setForgotError] = useState<string | null>(null);
+
+  // Legal Policy & Terms registration checkbox + viewer modal
+  const [agreedSignupLegal, setAgreedSignupLegal] = useState<boolean>(false);
+  const [legalViewerTab, setLegalViewerTab] = useState<'privacy' | 'terms' | null>(null);
 
   // Focus input when changing school
   useEffect(() => {
@@ -125,10 +144,46 @@ export const LoginPage: React.FC<LoginPageProps> = ({
     }
   };
 
+  // Switch auth mode (Sign In vs Create Account)
+  const handleAuthModeChange = (mode: 'signin' | 'register') => {
+    setAuthMode(mode);
+    setErrorMessage(null);
+    setSuccessNotice(null);
+    if (mode === 'register') {
+      if (
+        identifier === 'teacher.mwangi@shule101.edu' ||
+        identifier === 'eleanor.davis@example.com' ||
+        identifier.endsWith('@shule101.edu')
+      ) {
+        setIdentifier('');
+      }
+      if (password === 'shule2026' || password === 'parent2026') {
+        setPassword('');
+      }
+      setConfirmPassword('');
+    } else {
+      if (!identifier) {
+        const domain = selectedSchool?.emailDomain || 'shule101.edu';
+        setIdentifier(
+          activeTab === 'parent'
+            ? 'eleanor.davis@example.com'
+            : selectedDivision === 'principal'
+            ? `principal@${domain}`
+            : selectedDivision === 'finance'
+            ? `finance@${domain}`
+            : `teacher.mwangi@${domain}`
+        );
+        setPassword(activeTab === 'parent' ? 'parent2026' : 'shule2026');
+      }
+    }
+  };
+
   // Switch tabs
   const handleTabChange = (tab: 'staff' | 'parent') => {
     setActiveTab(tab);
     setErrorMessage(null);
+    setSuccessNotice(null);
+    if (authMode === 'register') return;
     const domain = selectedSchool?.emailDomain || 'shule101.edu';
     if (tab === 'staff') {
       if (selectedDivision === 'principal') {
@@ -149,6 +204,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
   const handleDivisionChange = (div: StaffDivision) => {
     setSelectedDivision(div);
     setErrorMessage(null);
+    if (authMode === 'register') return;
     const domain = selectedSchool?.emailDomain || 'shule101.edu';
     if (div === 'principal') {
       setIdentifier(`principal@${domain}`);
@@ -159,10 +215,38 @@ export const LoginPage: React.FC<LoginPageProps> = ({
     }
   };
 
-  // Submit standard login
-  const handleFormSubmit = (e: React.FormEvent) => {
+  // Build Firebase profile defaults based on selected school, role, and division
+  const buildProfileDefaults = () => {
+    const school = selectedSchool || registeredSchools[0];
+    const cleanId = identifier.trim().toLowerCase();
+    const matchedParentStudent =
+      activeTab === 'parent'
+        ? students.find(
+            (s) =>
+              (s.schoolId || 'sch-01') === (school?.id || 'sch-01') &&
+              (s.guardian?.email?.toLowerCase() === cleanId ||
+                s.admissionNo.toLowerCase() === cleanId)
+          )
+        : undefined;
+
+    return {
+      displayName: fullName.trim() || undefined,
+      role: activeTab,
+      staffDivision: activeTab === 'staff' ? selectedDivision : undefined,
+      assignedClass:
+        activeTab === 'staff' && selectedDivision === 'teacher' ? assignedClassChoice : undefined,
+      schoolId: school?.id || 'sch-01',
+      schoolName: school?.name || 'Shule 101 Academy',
+      studentId: matchedParentStudent?.id,
+      phone: phoneNumber.trim() || undefined,
+    };
+  };
+
+  // Submit standard Firebase Sign In or Registration
+  const handleFormSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMessage(null);
+    setSuccessNotice(null);
 
     if (!selectedSchool) {
       setErrorMessage('Please mention and select your registered school first.');
@@ -172,143 +256,279 @@ export const LoginPage: React.FC<LoginPageProps> = ({
 
     const trimmedId = identifier.trim().toLowerCase();
     if (!trimmedId) {
-      setErrorMessage('Please enter your email or portal username.');
+      setErrorMessage('Please enter your email address.');
       return;
     }
     if (!password) {
-      setErrorMessage('Please enter your access password.');
+      setErrorMessage('Please enter your password.');
       return;
     }
 
-    setIsLoading(true);
+    // 1. Admin portal routing if the user enters a registered admin email without password fallback
+    // Standard Firebase sign-in proceeds normally; /admins clearance is verified server-side & in Admin modal.
 
-    setTimeout(() => {
-      setIsLoading(false);
-
-      // Check if trying to sign in as admin
-      if (trimmedId.includes('admin') || activeTab === 'staff') {
-        const found = DEMO_ACCOUNTS.find(
-          (acc) => acc.email.toLowerCase() === trimmedId
-        );
-
-        if (found?.isAdmin || found?.role === 'admin' || trimmedId === 'admin@shule101.gov' || trimmedId === 'sysadmin@shule101.edu') {
-          if (onOpenAdmin2FA) {
-            onOpenAdmin2FA(trimmedId);
-            return;
-          }
-        }
-
-        if (found) {
-          // Keep or override assigned class if teacher
-          const userObj: UserAccount = {
-            ...found,
-            staffDivision: found.staffDivision || selectedDivision,
-            assignedClass:
-              (found.staffDivision || selectedDivision) === 'teacher'
-                ? found.assignedClass || assignedClassChoice
-                : undefined,
-          };
-          login(userObj, selectedSchool);
-        } else {
-          const customStaff: UserAccount = {
-            id: `usr-custom-${Date.now()}`,
-            name: trimmedId.includes('@') ? trimmedId.split('@')[0] : 'Faculty Member',
-            email: trimmedId,
-            role: 'staff',
-            staffDivision: selectedDivision,
-            assignedClass: selectedDivision === 'teacher' ? assignedClassChoice : undefined,
-            title:
-              selectedDivision === 'principal'
-                ? `Principal / Headmaster at ${selectedSchool.name}`
-                : selectedDivision === 'finance'
-                ? `Finance Bursar at ${selectedSchool.name}`
-                : `Class Teacher (${assignedClassChoice}) at ${selectedSchool.name}`,
-            schoolId: selectedSchool.id,
-            schoolName: selectedSchool.name,
-          };
-          login(customStaff, selectedSchool);
-        }
-      } else {
-        const found =
-          systemUsers.find((acc) => acc.role === 'parent' && acc.email.toLowerCase() === trimmedId) ||
-          DEMO_ACCOUNTS.find((acc) => acc.role === 'parent' && acc.email.toLowerCase() === trimmedId);
-
-        if (found) {
-          login(found, selectedSchool);
-        } else {
-          // Check parentStudentMappings first
-          const foundMapping = (parentStudentMappings || []).find(
-            (m) =>
-              m.guardianEmail.toLowerCase() === trimmedId ||
-              m.accessCode.toLowerCase() === trimmedId ||
-              m.admissionNumber.toLowerCase() === trimmedId
-          );
-
-          const matchedStudent = foundMapping
-            ? students.find((s) => s.id === foundMapping.studentId)
-            : students.find(
-                (s) =>
-                  s.admissionNo.toLowerCase() === trimmedId ||
-                  (s.guardian && s.guardian.email && s.guardian.email.toLowerCase() === trimmedId) ||
-                  (s.guardian && s.guardian.phone && s.guardian.phone.includes(trimmedId))
-              );
-
-          if (matchedStudent) {
-            const parentAccount: UserAccount = {
-              id: `usr-parent-${matchedStudent.id}`,
-              name: matchedStudent.guardian.name,
-              email: matchedStudent.guardian.email || trimmedId,
-              role: 'parent',
-              title: `Guardian of ${matchedStudent.firstName} ${matchedStudent.lastName} (${matchedStudent.grade}-${matchedStudent.section})`,
-              studentId: matchedStudent.id,
-              schoolId: selectedSchool.id,
-              schoolName: selectedSchool.name,
-            };
-            login(parentAccount, selectedSchool);
-          } else {
-            const defaultStudent = students[0];
-            const genericParent: UserAccount = {
-              id: `usr-parent-${Date.now()}`,
-              name: trimmedId.includes('@') ? trimmedId.split('@')[0] : 'Student Guardian',
-              email: trimmedId,
-              role: 'parent',
-              title: `Guardian of ${defaultStudent?.firstName || 'Student'}`,
-              studentId: defaultStudent?.id || 'std-1',
-              schoolId: selectedSchool.id,
-              schoolName: selectedSchool.name,
-            };
-            login(genericParent, selectedSchool);
-          }
-        }
+    // 2. REGISTRATION FLOW (Firebase Email/Password + Firestore Profile)
+    if (authMode === 'register') {
+      if (!fullName.trim()) {
+        setErrorMessage('Please enter your full name to register.');
+        return;
       }
-    }, 450);
-  };
+      if (!trimmedId.includes('@')) {
+        setErrorMessage('Please provide a valid email address so password recovery emails can reach you.');
+        return;
+      }
+      if (password.length < 6) {
+        setErrorMessage('Password must be at least 6 characters long.');
+        return;
+      }
+      if (password !== confirmPassword) {
+        setErrorMessage('Passwords do not match. Please re-enter carefully.');
+        return;
+      }
+      if (!agreedSignupLegal) {
+        setErrorMessage(
+          'Please read and agree to the Privacy Policy and Terms and Conditions before creating an account.'
+        );
+        return;
+      }
 
-  // Quick 1-click login helper
-  const handleQuickLogin = (account: UserAccount) => {
-    if (account.isAdmin || account.role === 'admin') {
-      if (onOpenAdmin2FA) {
-        onOpenAdmin2FA(account.email);
+      setIsLoading(true);
+      try {
+        const defaults = buildProfileDefaults();
+        const { account } = await registerWithFirebaseEmail({
+          email: trimmedId,
+          password,
+          displayName: fullName.trim(),
+          role: defaults.role,
+          staffDivision: defaults.staffDivision,
+          assignedClass: defaults.assignedClass,
+          schoolId: defaults.schoolId,
+          schoolName: defaults.schoolName,
+          studentId: defaults.studentId,
+          phone: defaults.phone,
+          acceptedLegalTerms: true,
+        });
+        await recordLegalConsentAcceptance('firebase_signup', account);
+        login(account, selectedSchool);
+      } catch (err) {
+        setErrorMessage(mapFirebaseAuthError(err));
+      } finally {
+        setIsLoading(false);
+      }
+      return;
+    }
+
+    // 3. SIGN IN FLOW
+    // Non-email guardian access codes / admission numbers require matching verified accessCode within selectedSchool
+    if (!trimmedId.includes('@') && activeTab === 'parent') {
+      const foundMapping = (parentStudentMappings || []).find(
+        (m) =>
+          (m.schoolId || 'sch-01') === selectedSchool.id &&
+          (m.accessCode.toLowerCase() === trimmedId ||
+            m.admissionNumber.toLowerCase() === trimmedId)
+      );
+
+      if (!foundMapping) {
+        setErrorMessage(
+          `No verified guardian mapping found for "${identifier.trim()}" in ${selectedSchool.name}.`
+        );
+        return;
+      }
+      if (foundMapping.portalAccessStatus === 'suspended') {
+        setErrorMessage('403 Forbidden: Guardian portal access for this student is currently suspended.');
+        return;
+      }
+      if (password.trim() !== foundMapping.accessCode) {
+        setErrorMessage('Invalid Guardian Access Code. Enter the exact portal access code issued by Finance/Admin.');
+        return;
+      }
+
+      const matchedStudent = students.find(
+        (s) => s.id === foundMapping.studentId && (s.schoolId || 'sch-01') === selectedSchool.id
+      );
+
+      if (matchedStudent) {
+        const cleanGuardianEmail = (foundMapping.guardianEmail || matchedStudent.guardian.email || '').toLowerCase();
+        const linkedIds = (parentStudentMappings || [])
+          .filter(
+            (m) =>
+              (m.schoolId || 'sch-01') === selectedSchool.id &&
+              m.portalAccessStatus === 'active' &&
+              cleanGuardianEmail &&
+              m.guardianEmail.toLowerCase() === cleanGuardianEmail
+          )
+          .map((m) => m.studentId);
+        if (!linkedIds.includes(matchedStudent.id)) {
+          linkedIds.unshift(matchedStudent.id);
+        }
+
+        login(
+          {
+            id: `usr-parent-${matchedStudent.id}`,
+            name: foundMapping.guardianName || matchedStudent.guardian.name,
+            email: cleanGuardianEmail || `${trimmedId}@shule101.edu`,
+            role: 'parent',
+            title: `Guardian of ${matchedStudent.firstName} ${matchedStudent.lastName} (${matchedStudent.grade}-${matchedStudent.section})`,
+            studentId: matchedStudent.id,
+            linkedStudentIds: linkedIds,
+            schoolId: selectedSchool.id,
+            authorizedSchoolIds: [selectedSchool.id],
+            schoolName: selectedSchool.name,
+            accountStatus: 'active',
+            authProvider: 'demo',
+          },
+          selectedSchool
+        );
         return;
       }
     }
 
+    if (!trimmedId.includes('@')) {
+      setErrorMessage('Please enter your registered email address (or use Quick Demo Sign-In below).');
+      return;
+    }
+
     setIsLoading(true);
-    // Find school for account or use selected
-    const matchingSchool = registeredSchools.find((s) => s.id === account.schoolId) || selectedSchool || registeredSchools[0];
+    try {
+      const account = await signInWithFirebaseEmail(trimmedId, password, buildProfileDefaults());
+      if (account.isLocked || account.accountStatus === 'revoked') {
+        setErrorMessage('403 Forbidden: This account has been locked or revoked by your administrator.');
+        return;
+      }
+      if (!account.isAdmin && account.schoolId && account.schoolId !== selectedSchool.id) {
+        setErrorMessage(
+          `Access Denied: Your account is registered to ${account.schoolName || account.schoolId}, not ${selectedSchool.name}. Please select your authorized school.`
+        );
+        return;
+      }
+      login(account, selectedSchool);
+    } catch (err) {
+      // Fallback strictly for built-in sample demo accounts using default demo passwords
+      const demoMatch = DEMO_ACCOUNTS.find((acc) => acc.email.toLowerCase() === trimmedId);
+      const directoryEntry = (systemUsers || []).find((u) => u.email.toLowerCase() === trimmedId);
+
+      const isSampleDemoCredentials =
+        Boolean(demoMatch) && (password === 'shule2026' || password === 'parent2026');
+
+      if (isSampleDemoCredentials && demoMatch) {
+        if (directoryEntry?.isLocked || directoryEntry?.accountStatus === 'revoked') {
+          setErrorMessage('403 Forbidden: This demo account is currently locked by security governance.');
+          return;
+        }
+        const accountSchoolId = demoMatch.schoolId || 'sch-01';
+        if (accountSchoolId !== selectedSchool.id) {
+          setErrorMessage(
+            `Access Denied: ${demoMatch.email} belongs to ${demoMatch.schoolName || accountSchoolId}. Switch the school selector to your authorized school.`
+          );
+          return;
+        }
+        login(
+          {
+            ...demoMatch,
+            isAdmin: false,
+            role: demoMatch.role === 'parent' ? 'parent' : 'staff',
+            staffDivision: demoMatch.role === 'parent' ? undefined : demoMatch.staffDivision || 'teacher',
+            assignedClass: demoMatch.staffDivision === 'teacher' ? demoMatch.assignedClass : undefined,
+            authorizedSchoolIds: demoMatch.authorizedSchoolIds?.length
+              ? demoMatch.authorizedSchoolIds
+              : [accountSchoolId],
+            accountStatus: 'active',
+            authProvider: 'demo',
+          },
+          selectedSchool
+        );
+      } else {
+        setErrorMessage(mapFirebaseAuthError(err));
+      }
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  // Continue with Google Sign-In
+  const handleGoogleSignIn = async () => {
+    setErrorMessage(null);
+    setSuccessNotice(null);
+
+    if (!selectedSchool) {
+      setErrorMessage('Please select your registered school before signing in with Google.');
+      setIsChangingSchool(true);
+      return;
+    }
+
+    setIsGoogleLoading(true);
+    try {
+      const account = await signInWithFirebaseGoogle(buildProfileDefaults());
+      if (account.isLocked || account.accountStatus === 'revoked') {
+        setErrorMessage('403 Forbidden: This account has been locked or revoked by your administrator.');
+        return;
+      }
+      if (!account.isAdmin && account.schoolId && account.schoolId !== selectedSchool.id) {
+        setErrorMessage(
+          `Access Denied: Your account is registered to ${account.schoolName || account.schoolId}, not ${selectedSchool.name}.`
+        );
+        return;
+      }
+      login(account, selectedSchool);
+    } catch (err) {
+      setErrorMessage(mapFirebaseAuthError(err));
+    } finally {
+      setIsGoogleLoading(false);
+    }
+  };
+
+  // Quick 1-click login helper (Demo Accounts)
+  const handleQuickLogin = (account: UserAccount) => {
+    const directoryEntry = (systemUsers || []).find(
+      (u) => u.email.toLowerCase() === account.email.toLowerCase()
+    );
+    if (account.isLocked || directoryEntry?.isLocked || directoryEntry?.accountStatus === 'revoked') {
+      setErrorMessage(`403 Forbidden: ${account.name}'s account is currently locked.`);
+      return;
+    }
+    setIsLoading(true);
+    const matchingSchool =
+      registeredSchools.find((s) => s.id === account.schoolId) || selectedSchool || registeredSchools[0];
     setSelectedSchool(matchingSchool);
 
     setTimeout(() => {
       setIsLoading(false);
-      login(account, matchingSchool);
-    }, 250);
+      login(
+        {
+          ...account,
+          isAdmin: false,
+          role: account.role === 'parent' ? 'parent' : 'staff',
+          staffDivision: account.role === 'parent' ? undefined : account.staffDivision || 'teacher',
+          authorizedSchoolIds: account.authorizedSchoolIds?.length
+            ? account.authorizedSchoolIds
+            : [matchingSchool.id],
+          accountStatus: 'active',
+          authProvider: 'demo',
+        },
+        matchingSchool
+      );
+    }, 200);
   };
 
-  // Handle forgot password submit
-  const handleForgotSubmit = (e: React.FormEvent) => {
+  // Handle real Firebase forgot password submit
+  const handleForgotSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!forgotEmail.trim()) return;
-    setForgotSuccess(true);
+    setForgotError(null);
+    const cleanEmail = forgotEmail.trim().toLowerCase();
+    if (!cleanEmail || !cleanEmail.includes('@')) {
+      setForgotError('Please enter your registered email address (e.g. name@school.edu).');
+      return;
+    }
+
+    setForgotLoading(true);
+    try {
+      await sendFirebasePasswordReset(cleanEmail);
+      setForgotSuccess(true);
+    } catch (err) {
+      setForgotError(mapFirebaseAuthError(err));
+    } finally {
+      setForgotLoading(false);
+    }
   };
 
   return (
@@ -346,11 +566,40 @@ export const LoginPage: React.FC<LoginPageProps> = ({
                   </div>
                 </div>
                 <h1 className="text-2xl font-black text-[#261611] tracking-tight">
-                  Sign in to Shule 101
+                  {authMode === 'register' ? 'Create Shule 101 Account' : 'Sign in to Shule 101'}
                 </h1>
                 <p className="text-xs sm:text-sm text-slate-500 mt-1">
                   connect . simplify and grow
                 </p>
+
+                {/* Sign In / Create Account Mode Switcher */}
+                <div className="mt-4 inline-flex p-1 bg-slate-100 rounded-xl border border-slate-200/80">
+                  <button
+                    id="auth-mode-signin"
+                    type="button"
+                    onClick={() => handleAuthModeChange('signin')}
+                    className={`px-4 py-1.5 rounded-lg text-xs font-bold transition-all ${
+                      authMode === 'signin'
+                        ? 'bg-white text-slate-900 shadow-xs border border-slate-200/60'
+                        : 'text-slate-500 hover:text-slate-800'
+                    }`}
+                  >
+                    Sign In
+                  </button>
+                  <button
+                    id="auth-mode-register"
+                    type="button"
+                    onClick={() => handleAuthModeChange('register')}
+                    className={`px-4 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center space-x-1 ${
+                      authMode === 'register'
+                        ? 'bg-white text-indigo-700 shadow-xs border border-slate-200/60'
+                        : 'text-slate-500 hover:text-slate-800'
+                    }`}
+                  >
+                    <UserPlus className="w-3.5 h-3.5" />
+                    <span>Create Account</span>
+                  </button>
+                </div>
               </div>
 
               {/* ------------------------------------------------------------- */}
@@ -715,26 +964,84 @@ export const LoginPage: React.FC<LoginPageProps> = ({
                 </div>
               )}
 
-              {/* Error Banner */}
+              {/* Error / Notice Banners */}
               {errorMessage && (
                 <div className="mb-4 p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-start space-x-2">
                   <AlertCircle className="w-4 h-4 flex-shrink-0 mt-0.5 text-rose-600" />
                   <div>
-                    <span className="font-semibold">Notice: </span>
+                    <span className="font-semibold">Authentication Notice: </span>
                     <span>{errorMessage}</span>
                   </div>
                 </div>
               )}
 
-              {/* Login Form */}
+              {successNotice && (
+                <div className="mb-4 p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs flex items-start space-x-2">
+                  <CheckCircle2 className="w-4 h-4 flex-shrink-0 mt-0.5 text-emerald-600" />
+                  <span>{successNotice}</span>
+                </div>
+              )}
+
+              {/* Login / Registration Form */}
               <form onSubmit={handleFormSubmit} className="space-y-4">
+                {authMode === 'register' && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label
+                        htmlFor="register-fullname"
+                        className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1.5"
+                      >
+                        Full Name
+                      </label>
+                      <div className="relative">
+                        <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-400">
+                          <User className="w-4 h-4" />
+                        </div>
+                        <input
+                          id="register-fullname"
+                          type="text"
+                          required
+                          value={fullName}
+                          onChange={(e) => setFullName(e.target.value)}
+                          placeholder={activeTab === 'staff' ? 'e.g. Grace Wanjiku' : 'e.g. John Kamau'}
+                          className="w-full pl-10 pr-3 py-2.5 bg-slate-50/50 border border-slate-300 rounded-xl text-sm text-slate-900 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:bg-white focus:border-transparent transition"
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <label
+                        htmlFor="register-phone"
+                        className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1.5"
+                      >
+                        Phone (Optional)
+                      </label>
+                      <div className="relative">
+                        <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-400">
+                          <Phone className="w-4 h-4" />
+                        </div>
+                        <input
+                          id="register-phone"
+                          type="tel"
+                          value={phoneNumber}
+                          onChange={(e) => setPhoneNumber(e.target.value)}
+                          placeholder="+254 712 345 678"
+                          className="w-full pl-10 pr-3 py-2.5 bg-slate-50/50 border border-slate-300 rounded-xl text-sm text-slate-900 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:bg-white focus:border-transparent transition"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                )}
+
                 <div>
                   <label
                     htmlFor="login-identifier"
                     className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1.5"
                   >
-                    {activeTab === 'staff'
-                      ? 'Institutional Email / Staff ID'
+                    {authMode === 'register'
+                      ? 'Email Address (Used for Login & Password Reset)'
+                      : activeTab === 'staff'
+                      ? 'Institutional / Staff Email'
                       : 'Guardian Email or Admission No.'}
                   </label>
                   <div className="relative">
@@ -747,12 +1054,14 @@ export const LoginPage: React.FC<LoginPageProps> = ({
                     </div>
                     <input
                       id="login-identifier"
-                      type="text"
+                      type={authMode === 'register' ? 'email' : 'text'}
                       required
                       value={identifier}
                       onChange={(e) => setIdentifier(e.target.value)}
                       placeholder={
-                        activeTab === 'staff'
+                        authMode === 'register'
+                          ? 'name@example.com'
+                          : activeTab === 'staff'
                           ? `e.g. admin@${selectedSchool?.emailDomain || 'shule101.edu'}`
                           : 'e.g. eleanor.davis@example.com'
                       }
@@ -767,19 +1076,23 @@ export const LoginPage: React.FC<LoginPageProps> = ({
                       htmlFor="login-password"
                       className="block text-xs font-semibold text-slate-700 uppercase tracking-wider"
                     >
-                      Password / Access Code
+                      {authMode === 'register' ? 'Create Password (Min. 6 chars)' : 'Password / Access Code'}
                     </label>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setForgotEmail(identifier);
-                        setForgotSuccess(false);
-                        setIsForgotModalOpen(true);
-                      }}
-                      className="text-xs font-medium text-indigo-600 hover:text-indigo-800 hover:underline"
-                    >
-                      Forgot password?
-                    </button>
+                    {authMode === 'signin' && (
+                      <button
+                        type="button"
+                        id="forgot-password-trigger"
+                        onClick={() => {
+                          setForgotEmail(identifier.includes('@') ? identifier : '');
+                          setForgotSuccess(false);
+                          setForgotError(null);
+                          setIsForgotModalOpen(true);
+                        }}
+                        className="text-xs font-medium text-indigo-600 hover:text-indigo-800 hover:underline"
+                      >
+                        Forgot password?
+                      </button>
+                    )}
                   </div>
                   <div className="relative">
                     <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-400">
@@ -789,6 +1102,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
                       id="login-password"
                       type={showPassword ? 'text' : 'password'}
                       required
+                      minLength={authMode === 'register' ? 6 : undefined}
                       value={password}
                       onChange={(e) => setPassword(e.target.value)}
                       placeholder="••••••••"
@@ -809,6 +1123,65 @@ export const LoginPage: React.FC<LoginPageProps> = ({
                   </div>
                 </div>
 
+                {authMode === 'register' && (
+                  <div>
+                    <label
+                      htmlFor="register-confirm-password"
+                      className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1.5"
+                    >
+                      Confirm Password
+                    </label>
+                    <div className="relative">
+                      <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-400">
+                        <Lock className="w-4 h-4" />
+                      </div>
+                      <input
+                        id="register-confirm-password"
+                        type={showPassword ? 'text' : 'password'}
+                        required
+                        minLength={6}
+                        value={confirmPassword}
+                        onChange={(e) => setConfirmPassword(e.target.value)}
+                        placeholder="Re-enter your password"
+                        className="w-full pl-10 pr-3.5 py-2.5 bg-slate-50/50 border border-slate-300 rounded-xl text-sm text-slate-900 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:bg-white focus:border-transparent transition"
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {authMode === 'register' && (
+                  <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
+                    <label className="flex items-start space-x-2.5 cursor-pointer select-none">
+                      <input
+                        id="signup-legal-consent-checkbox"
+                        type="checkbox"
+                        checked={agreedSignupLegal}
+                        onChange={(e) => setAgreedSignupLegal(e.target.checked)}
+                        className="mt-0.5 w-4 h-4 text-indigo-600 rounded border-slate-300 focus:ring-indigo-500 shrink-0"
+                      />
+                      <span className="text-xs text-slate-700 leading-relaxed">
+                        I have read and agree to the{' '}
+                        <button
+                          type="button"
+                          onClick={() => setLegalViewerTab('terms')}
+                          className="font-semibold text-indigo-600 hover:text-indigo-800 hover:underline"
+                        >
+                          Terms and Conditions
+                        </button>{' '}
+                        and{' '}
+                        <button
+                          type="button"
+                          onClick={() => setLegalViewerTab('privacy')}
+                          className="font-semibold text-indigo-600 hover:text-indigo-800 hover:underline"
+                        >
+                          Privacy Policy
+                        </button>{' '}
+                        governing parent, pupil, and teacher data on Shule 101.
+                      </span>
+                    </label>
+                  </div>
+                )}
+
                 <div className="flex items-center justify-between pt-1">
                   <label className="flex items-center space-x-2 cursor-pointer select-none">
                     <input
@@ -821,7 +1194,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
                   </label>
                   <span className="text-[11px] text-slate-400 flex items-center space-x-1">
                     <ShieldCheck className="w-3 h-3 text-emerald-500" />
-                    <span>SSL 256-bit Encrypted</span>
+                    <span>Firebase Auth Secured</span>
                   </span>
                 </div>
 
@@ -829,28 +1202,81 @@ export const LoginPage: React.FC<LoginPageProps> = ({
                 <button
                   id="submit-login-btn"
                   type="submit"
-                  disabled={isLoading}
+                  disabled={isLoading || isGoogleLoading}
                   className={`w-full py-3 px-4 rounded-xl text-sm font-bold text-white shadow-md transition-all flex items-center justify-center space-x-2 ${
                     activeTab === 'staff'
                       ? 'bg-indigo-600 hover:bg-indigo-700 shadow-indigo-600/20 active:bg-indigo-800'
                       : 'bg-emerald-600 hover:bg-emerald-700 shadow-emerald-600/20 active:bg-emerald-800'
-                  } ${isLoading ? 'opacity-75 cursor-not-allowed' : ''}`}
+                  } ${isLoading || isGoogleLoading ? 'opacity-75 cursor-not-allowed' : ''}`}
                 >
                   {isLoading ? (
                     <div className="flex items-center space-x-2">
                       <div className="w-4 h-4 border-2 border-white/40 border-t-white rounded-full animate-spin"></div>
-                      <span>Connecting to {selectedSchool?.name || 'School'}...</span>
+                      <span>
+                        {authMode === 'register'
+                          ? 'Creating Account...'
+                          : `Connecting to ${selectedSchool?.name || 'School'}...`}
+                      </span>
                     </div>
                   ) : (
                     <>
                       <span>
-                        Enter {activeTab === 'staff' ? 'Staff Portal' : 'Parent Portal'}
+                        {authMode === 'register'
+                          ? `Register & Enter ${activeTab === 'staff' ? 'Staff Portal' : 'Parent Portal'}`
+                          : `Enter ${activeTab === 'staff' ? 'Staff Portal' : 'Parent Portal'}`}
                       </span>
                       <ArrowRight className="w-4 h-4" />
                     </>
                   )}
                 </button>
               </form>
+
+              {/* Google Sign-In Divider & Button */}
+              <div className="mt-4">
+                <div className="relative flex py-2 items-center">
+                  <div className="flex-grow border-t border-slate-200" />
+                  <span className="flex-shrink mx-3 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                    Or continue with
+                  </span>
+                  <div className="flex-grow border-t border-slate-200" />
+                </div>
+
+                <button
+                  id="google-signin-btn"
+                  type="button"
+                  onClick={handleGoogleSignIn}
+                  disabled={isLoading || isGoogleLoading}
+                  className="w-full py-2.5 px-4 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-xs sm:text-sm font-bold shadow-2xs transition flex items-center justify-center space-x-2.5 disabled:opacity-60"
+                >
+                  {isGoogleLoading ? (
+                    <div className="w-4 h-4 border-2 border-slate-300 border-t-indigo-600 rounded-full animate-spin" />
+                  ) : (
+                    <svg className="w-4 h-4" viewBox="0 0 24 24" aria-hidden="true">
+                      <path
+                        fill="#4285F4"
+                        d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17z"
+                      />
+                      <path
+                        fill="#34A853"
+                        d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24z"
+                      />
+                      <path
+                        fill="#FBBC05"
+                        d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14z"
+                      />
+                      <path
+                        fill="#EA4335"
+                        d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96z"
+                      />
+                    </svg>
+                  )}
+                  <span>
+                    {isGoogleLoading
+                      ? 'Connecting Google Account...'
+                      : `Continue with Google (${activeTab === 'staff' ? 'Staff' : 'Parent'})`}
+                  </span>
+                </button>
+              </div>
 
               {/* Quick Demo Sign-in Presets */}
               <div className="mt-7 pt-5 border-t border-slate-200">
@@ -925,41 +1351,6 @@ export const LoginPage: React.FC<LoginPageProps> = ({
                     );
                   })}
 
-                  {/* Dedicated Master Admin 2FA Entry */}
-                  <div className="pt-2">
-                    <button
-                      id="login-master-admin-btn"
-                      type="button"
-                      onClick={() => {
-                        if (onOpenAdmin2FA) {
-                          onOpenAdmin2FA('admin@shule101.gov');
-                        } else if (onNavigateAdminUrl) {
-                          onNavigateAdminUrl();
-                        }
-                      }}
-                      className="w-full flex items-center justify-between p-2.5 rounded-xl border border-slate-800 bg-slate-900 hover:bg-slate-950 text-left transition group shadow-xs"
-                    >
-                      <div className="flex items-center space-x-2.5 min-w-0">
-                        <div className="w-8 h-8 rounded-full bg-indigo-950 border border-indigo-700 flex items-center justify-center text-indigo-400 flex-shrink-0">
-                          <ShieldCheck className="w-4 h-4" />
-                        </div>
-                        <div className="min-w-0">
-                          <div className="flex items-center space-x-1.5">
-                            <span className="text-xs font-bold text-white group-hover:text-indigo-300">
-                              Dr. Victor Ochieng (Master Admin)
-                            </span>
-                            <span className="text-[10px] font-bold px-1.5 py-0.2 rounded-md border bg-indigo-950 text-indigo-300 border-indigo-700">
-                              2FA Required
-                            </span>
-                          </div>
-                          <p className="text-[11px] text-slate-400 truncate">
-                            Direct URL access & National Governance Console
-                          </p>
-                        </div>
-                      </div>
-                      <ArrowRight className="w-3.5 h-3.5 text-slate-400 group-hover:text-indigo-400 transition-transform group-hover:translate-x-0.5 flex-shrink-0 ml-2" />
-                    </button>
-                  </div>
                 </div>
               </div>
             </div>
@@ -991,7 +1382,27 @@ export const LoginPage: React.FC<LoginPageProps> = ({
         <p className="font-semibold text-slate-600">
           Shule 101 • <span className="text-amber-700 italic font-medium">connect . simplify and grow</span>
         </p>
-        <p className="text-slate-400">© 2026 Shule 101 School Information System • Ministry & Board Accredited</p>
+        <div className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-slate-500">
+          <button
+            type="button"
+            id="login-footer-privacy-btn"
+            onClick={() => setLegalViewerTab('privacy')}
+            className="hover:text-indigo-700 hover:underline font-medium"
+          >
+            Privacy Policy
+          </button>
+          <span aria-hidden="true">·</span>
+          <button
+            type="button"
+            id="login-footer-terms-btn"
+            onClick={() => setLegalViewerTab('terms')}
+            className="hover:text-indigo-700 hover:underline font-medium"
+          >
+            Terms &amp; Conditions
+          </button>
+          <span aria-hidden="true">·</span>
+          <span className="text-slate-400">© 2026 Shule 101 School Information System</span>
+        </div>
       </footer>
 
       {/* Forgot Password Modal */}
@@ -1032,10 +1443,10 @@ export const LoginPage: React.FC<LoginPageProps> = ({
                 <div className="w-12 h-12 rounded-full bg-emerald-100 text-emerald-600 mx-auto flex items-center justify-center">
                   <CheckCircle2 className="w-6 h-6" />
                 </div>
-                <h4 className="font-bold text-slate-800 text-sm">Reset Instructions Dispatched</h4>
+                <h4 className="font-bold text-slate-800 text-sm">Password Reset Email Sent</h4>
                 <p className="text-xs text-slate-600 leading-relaxed">
-                  We have dispatched a temporary access token and reset link to{' '}
-                  <span className="font-semibold text-slate-800">{forgotEmail}</span>. Please verify your inbox or school registered mobile phone.
+                  Firebase Authentication has sent a password reset link to{' '}
+                  <span className="font-semibold text-slate-800">{forgotEmail}</span>. Check your inbox (and spam/junk folder) and follow the link to set a new password.
                 </p>
                 <button
                   type="button"
@@ -1049,18 +1460,27 @@ export const LoginPage: React.FC<LoginPageProps> = ({
             ) : (
               <form onSubmit={handleForgotSubmit} className="space-y-4">
                 <p className="text-xs text-slate-600">
-                  Enter your registered institutional email or guardian telephone number to receive an encrypted one-time recovery password.
+                  Enter your registered email address and Firebase Authentication will send you a secure password reset link.
                 </p>
+
+                {forgotError && (
+                  <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-start space-x-2">
+                    <AlertCircle className="w-4 h-4 flex-shrink-0 mt-0.5 text-rose-600" />
+                    <span>{forgotError}</span>
+                  </div>
+                )}
+
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1">
-                    Email or Phone Number
+                    Registered Email Address
                   </label>
                   <input
-                    type="text"
+                    id="forgot-email-input"
+                    type="email"
                     required
                     value={forgotEmail}
                     onChange={(e) => setForgotEmail(e.target.value)}
-                    placeholder="e.g. admin@shule101.edu or +1 555 234 8901"
+                    placeholder="e.g. teacher@school.edu"
                     className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:bg-white"
                   />
                 </div>
@@ -1068,22 +1488,40 @@ export const LoginPage: React.FC<LoginPageProps> = ({
                   <button
                     type="button"
                     onClick={() => setIsForgotModalOpen(false)}
-                    className="px-4 py-2 rounded-xl border border-slate-300 text-xs font-semibold text-slate-700 hover:bg-slate-50 flex items-center space-x-1"
+                    disabled={forgotLoading}
+                    className="px-4 py-2 rounded-xl border border-slate-300 text-xs font-semibold text-slate-700 hover:bg-slate-50 flex items-center space-x-1 disabled:opacity-60"
                   >
                     <ArrowLeft className="w-3.5 h-3.5 mr-1" />
                     <span>Back</span>
                   </button>
                   <button
+                    id="forgot-submit-btn"
                     type="submit"
-                    className="px-4 py-2 rounded-xl bg-indigo-600 text-white text-xs font-bold hover:bg-indigo-700 shadow-sm"
+                    disabled={forgotLoading}
+                    className="px-4 py-2 rounded-xl bg-indigo-600 text-white text-xs font-bold hover:bg-indigo-700 shadow-sm disabled:opacity-60 flex items-center space-x-1.5"
                   >
-                    Send Recovery Link
+                    {forgotLoading && (
+                      <div className="w-3.5 h-3.5 border-2 border-white/40 border-t-white rounded-full animate-spin" />
+                    )}
+                    <span>{forgotLoading ? 'Sending...' : 'Send Reset Link'}</span>
                   </button>
                 </div>
               </form>
             )}
           </div>
         </div>
+      )}
+
+      {/* Read-Only Legal Policy & Terms Modal */}
+      {legalViewerTab && (
+        <Suspense fallback={null}>
+          <LegalDocumentsModal
+            mode="view"
+            initialTab={legalViewerTab}
+            schoolName={selectedSchool?.name}
+            onClose={() => setLegalViewerTab(null)}
+          />
+        </Suspense>
       )}
     </div>
   );

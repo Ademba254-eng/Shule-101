@@ -9,7 +9,6 @@ import {
   SchoolAnnouncement,
   AttendanceStatus,
   FeeStatus,
-  GradeLevel,
   MessageCategory,
   SubjectAssessment,
   UserAccount,
@@ -23,14 +22,15 @@ import {
   FeeReceiptTemplateConfig,
   CustomReceiptField,
   StandardFeeItemConfig,
-  FeeCategory,
   CBCReportCardConfig,
   CBCPerformanceLevelConfig,
   CBCCompetencyItem,
   CBCValueItem,
   CBCSubjectItemConfig,
-  CBCSchoolLevel,
+  LegalAcceptanceChannel,
+  LegalConsentRecord,
 } from '../types';
+import { LEGAL_POLICY_VERSION } from '../data/legalPolicies';
 import {
   DEFAULT_FEE_RECEIPT_CONFIG,
   RECEIPT_PRESETS,
@@ -68,6 +68,23 @@ import {
   pullDatabaseFromCloudflare,
   getCloudflareConfig,
 } from '../utils/cloudflareSync';
+import {
+  auth,
+  subscribeToFirebaseAuth,
+  subscribeToFirebaseAdminStatus,
+  loadFirebaseUserProfile,
+  signOutFirebase,
+  refreshFirebaseEmailVerification,
+  getFirebaseLegalConsent,
+  recordFirebaseLegalConsent,
+  checkIsFirebaseAdmin,
+  reauthenticateFirebaseAdminWithPassword,
+  reauthenticateFirebaseAdminWithGoogle,
+  verifyAdminRecoveryKey,
+  verifyAdminTotpChallenge,
+  appendFirebaseAdminAuditLog,
+  mapFirebaseAuthError,
+} from '../firebase';
 
 interface SchoolContextType {
   activeRole: 'staff' | 'parent';
@@ -109,7 +126,6 @@ interface SchoolContextType {
       feeNotes?: string;
     }
   ) => Student;
-  updateStudent: (student: Student) => void;
   markAttendance: (
     studentId: string,
     date: string,
@@ -129,7 +145,6 @@ interface SchoolContextType {
   ) => void;
   markBulkAttendance: (studentIds: string[], date: string, status: AttendanceStatus) => void;
   updateAcademicGrade: (studentId: string, subjectId: string, scores: Partial<SubjectAssessment>, remarks?: string) => void;
-  updateConductRemarks: (studentId: string, conductRemarks: string, principalRemarks: string) => void;
   recordFeePayment: (
     invoiceId: string,
     amount: number,
@@ -160,27 +175,34 @@ interface SchoolContextType {
   currentUser: UserAccount | null;
   login: (account: UserAccount, selectedSchool?: RegisteredSchool) => void;
   logout: () => void;
+  refreshEmailVerification: () => Promise<boolean>;
+
+  // Legal Consent (Privacy Policy & Terms and Conditions)
+  currentUserConsent: LegalConsentRecord | null;
+  hasAcceptedCurrentLegalPolicies: boolean;
+  recordLegalConsentAcceptance: (
+    channel?: LegalAcceptanceChannel,
+    overrideUser?: UserAccount
+  ) => Promise<LegalConsentRecord | null>;
 
   // Dedicated Admin Section & 2FA Security
   adminSession: AdminSession | null;
   verifyAdmin2FA: (
     email: string,
-    code: string,
-    method: 'totp' | 'email_otp' | 'recovery_key',
+    secret: string,
+    method: 'totp' | 'firebase_password' | 'firebase_google' | 'recovery_key',
     actorName?: string
-  ) => { success: boolean; error?: string };
+  ) => Promise<{ success: boolean; error?: string }>;
   logoutAdminSession: () => void;
   auditLogs: SecurityAuditLog[];
   logSecurityEvent: (event: Omit<SecurityAuditLog, 'id' | 'timestamp'>) => void;
-  clearAuditLogs: () => void;
 
   // System Users & IAM Management
   systemUsers: UserAccount[];
   addSystemUser: (user: UserAccount) => void;
-  updateSystemUser: (user: UserAccount) => void;
+  updateSystemUser: (updatedUser: UserAccount) => void;
   deleteSystemUser: (userId: string) => void;
   toggleUserLock: (userId: string) => void;
-  generateUserMagicLink: (userId: string) => string;
 
   // School Subscriptions & Licensing
   subscriptions: SchoolSubscription[];
@@ -190,7 +212,6 @@ interface SchoolContextType {
   // Parent-Student Mapping Roster
   parentStudentMappings: ParentStudentMapping[];
   addParentStudentMapping: (mapping: ParentStudentMapping) => void;
-  updateParentStudentMapping: (mapping: ParentStudentMapping) => void;
   deleteParentStudentMapping: (id: string) => void;
   bulkImportParentStudentMappings: (mappings: ParentStudentMapping[]) => { count: number; added: number; updated: number };
   toggleParentPortalAccess: (id: string) => void;
@@ -199,7 +220,6 @@ interface SchoolContextType {
   // National School Registry
   registeredSchools: RegisteredSchool[];
   addRegisteredSchool: (school: RegisteredSchool) => void;
-  updateRegisteredSchool: (school: RegisteredSchool) => void;
   currentSchool: RegisteredSchool;
   setCurrentSchool: (school: RegisteredSchool) => void;
 
@@ -207,12 +227,21 @@ interface SchoolContextType {
   emergencyBroadcast: EmergencyBroadcast;
   setEmergencyBroadcast: (broadcast: EmergencyBroadcast) => void;
 
-  // Staff Divisions & Class Scoping
+  // Staff Divisions, Directorate Clearance & Class/Data Scoping
+  isDirectorateAdmin: boolean;
+  authorizedSchoolIds: string[];
   activeDivision: StaffDivision | null;
   setActiveDivision: (division: StaffDivision | null) => void;
   assignedClass: string;
   setAssignedClass: (className: string) => void;
   accessibleStudents: Student[];
+  accessibleAcademicRecords: StudentAcademicRecord[];
+  accessibleAttendance: DailyAttendanceEntry[];
+  accessibleInvoices: FeeInvoice[];
+  accessibleThreads: MessageThread[];
+  accessibleMessages: DirectMessage[];
+  accessibleAnnouncements: SchoolAnnouncement[];
+  accessibleParentStudentMappings: ParentStudentMapping[];
 
   // Fee Management for Finance Department
   editStudentFeeBalance: (invoiceId: string, newBalance: number, notes?: string) => void;
@@ -272,7 +301,6 @@ interface SchoolContextType {
     };
     error?: string;
   }>;
-  cloudflareLiveConnected: boolean;
 }
 
 const SchoolContext = createContext<SchoolContextType | undefined>(undefined);
@@ -298,7 +326,72 @@ const STORAGE_KEYS = {
   EMERGENCY: 'shule_101_emergency_broadcast_v1',
   RECEIPT_CONFIG: 'shule_101_receipt_config_v1',
   CBC_REPORT_CARD_CONFIG: 'shule_101_cbc_report_config_v1',
+  LEGAL_CONSENTS: 'shule_101_legal_consents_v1',
 };
+
+function buildBaselineAcademicRecord(student: Student): StudentAcademicRecord {
+  const teacher = student.assignedTeacher || getTeacherForGradeAndSection(student.grade, student.section);
+  return {
+    schoolId: student.schoolId || 'sch-01',
+    studentId: student.id,
+    term: 'Term 2',
+    academicYear: '2025/2026',
+    overallGpa: 3.55,
+    rank: 6,
+    totalStudentsInClass: 28,
+    attendancePercentage: 95.0,
+    attendanceDaysPresent: 57,
+    attendanceTotalDays: 60,
+    conductRemarks: `${student.firstName} demonstrates steady engagement, courteous teamwork, and consistent progress across Term 2 strands.`,
+    principalRemarks: 'Satisfactory academic progression recorded. Promoted to continue term coursework.',
+    subjects: [
+      {
+        subjectId: 'sub-math',
+        subjectName: 'Mathematics',
+        teacherName: teacher.name,
+        credits: 4,
+        scores: { test1: 17, test2: 17, midterm: 25, finalExam: 25, assignment: 9 },
+        totalScore: 83,
+        letterGrade: 'B+',
+        gpaPoint: 3.4,
+        remarks: 'Steady problem-solving progress in core mathematical strands.',
+      },
+      {
+        subjectId: 'sub-sci',
+        subjectName: 'Integrated Science',
+        teacherName: teacher.name,
+        credits: 4,
+        scores: { test1: 18, test2: 17, midterm: 25, finalExam: 26, assignment: 9 },
+        totalScore: 85,
+        letterGrade: 'B+',
+        gpaPoint: 3.5,
+        remarks: 'Active participation in laboratory investigations and practicals.',
+      },
+      {
+        subjectId: 'sub-eng',
+        subjectName: 'English & Literature',
+        teacherName: 'Ms. Rebecca Sterling',
+        credits: 3,
+        scores: { test1: 18, test2: 18, midterm: 26, finalExam: 26, assignment: 9 },
+        totalScore: 87,
+        letterGrade: 'A',
+        gpaPoint: 3.8,
+        remarks: 'Articulate reading comprehension and structured written expression.',
+      },
+      {
+        subjectId: 'sub-cs',
+        subjectName: 'Digital Literacy & Studies',
+        teacherName: 'Mr. Alex Zhou',
+        credits: 3,
+        scores: { test1: 17, test2: 18, midterm: 25, finalExam: 26, assignment: 9 },
+        totalScore: 85,
+        letterGrade: 'B+',
+        gpaPoint: 3.5,
+        remarks: 'Good applied competencies in digital coursework.',
+      },
+    ],
+  };
+}
 
 export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
   // Registered Schools list
@@ -327,11 +420,47 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
   });
 
   const setCurrentSchool = (school: RegisteredSchool) => {
+    const isAdminActive = Boolean(
+      adminSession &&
+        currentUser?.isAdmin &&
+        (adminSession.adminLevel === 'super_admin' ||
+          adminSession.adminLevel === 'system_admin' ||
+          adminSession.adminLevel === 'department_admin')
+    );
+    if (!isAdminActive && currentUser) {
+      const allowedSchools = currentUser.authorizedSchoolIds?.length
+        ? currentUser.authorizedSchoolIds
+        : [currentUser.schoolId || currentSchool.id];
+      if (!allowedSchools.includes(school.id)) {
+        logSecurityEvent({
+          eventType: 'AUTH_FAILURE_403',
+          severity: 'high',
+          actorEmail: currentUser.email,
+          ipAddress: 'client-session',
+          targetResource: `/schools/${school.id}`,
+          details: `Blocked unauthorized cross-school switch attempt to ${school.id} by ${currentUser.email}.`,
+          status: 'blocked',
+        });
+        return;
+      }
+    }
     setCurrentSchoolState(school);
     localStorage.setItem(STORAGE_KEYS.SCHOOL, JSON.stringify(school));
   };
 
   const addRegisteredSchool = (school: RegisteredSchool) => {
+    if (!adminSession || !currentUser?.isAdmin || adminSession.adminLevel === 'department_admin') {
+      logSecurityEvent({
+        eventType: 'AUTH_FAILURE_403',
+        severity: 'high',
+        actorEmail: currentUser?.email || 'unauthenticated',
+        ipAddress: 'client-session',
+        targetResource: `/admin/schools/${school.id}`,
+        details: 'Blocked unauthorized attempt to register a school institution.',
+        status: 'blocked',
+      });
+      return;
+    }
     setRegisteredSchools((prev) => {
       const updated = [school, ...prev.filter((s) => s.id !== school.id)];
       localStorage.setItem(STORAGE_KEYS.REGISTERED_SCHOOLS, JSON.stringify(updated));
@@ -341,23 +470,17 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
       eventType: 'REGISTRY_MODIFIED',
       severity: 'medium',
       actorEmail: adminSession?.adminEmail || currentUser?.email || 'system_admin',
-      ipAddress: '197.232.14.88',
+      ipAddress: 'client-session',
       targetResource: `/admin/schools/${school.id}`,
       details: `Added new school institution: ${school.name} (${school.code}) to national registry.`,
       status: 'success',
     });
-  };
-
-  const updateRegisteredSchool = (school: RegisteredSchool) => {
-    setRegisteredSchools((prev) => {
-      const updated = prev.map((s) => (s.id === school.id ? school : s));
-      localStorage.setItem(STORAGE_KEYS.REGISTERED_SCHOOLS, JSON.stringify(updated));
-      return updated;
-    });
-    if (currentSchool.id === school.id) {
-      setCurrentSchoolState(school);
-      localStorage.setItem(STORAGE_KEYS.SCHOOL, JSON.stringify(school));
-    }
+    syncAdminActionToFirestore(
+      'REGISTRY_MODIFIED',
+      'medium',
+      `/admin/schools/${school.id}`,
+      `Added new school institution: ${school.name} (${school.code}) to national registry.`
+    );
   };
 
   // School Subscriptions
@@ -379,6 +502,25 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
   }, [subscriptions]);
 
   const updateSchoolSubscription = (subscription: SchoolSubscription) => {
+    const allowedAdmin =
+      adminSession &&
+      currentUser?.isAdmin &&
+      (adminSession.adminLevel === 'super_admin' ||
+        adminSession.adminLevel === 'system_admin' ||
+        (adminSession.adminLevel === 'department_admin' &&
+          (adminSession.departmentScope === 'finance' || adminSession.departmentScope === 'all')));
+    if (!allowedAdmin) {
+      logSecurityEvent({
+        eventType: 'AUTH_FAILURE_403',
+        severity: 'high',
+        actorEmail: currentUser?.email || 'unauthenticated',
+        ipAddress: 'client-session',
+        targetResource: `/admin/subscriptions/${subscription.id}`,
+        details: 'Blocked unauthorized school subscription modification attempt.',
+        status: 'blocked',
+      });
+      return;
+    }
     setSubscriptions((prev) => {
       const safePrev = Array.isArray(prev) ? prev : [];
       const exists = safePrev.some((s) => s.id === subscription.id || s.schoolId === subscription.schoolId);
@@ -391,14 +533,39 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
       eventType: 'SUBSCRIPTION_UPDATE',
       severity: 'medium',
       actorEmail: adminSession?.adminEmail || currentUser?.email || 'system_admin',
-      ipAddress: '197.232.14.88',
+      ipAddress: 'client-session',
       targetResource: `/admin/subscriptions/${subscription.id}`,
       details: `Updated subscription tier to ${subscription.tier} for school ID: ${subscription.schoolId}`,
       status: 'success',
     });
+    syncAdminActionToFirestore(
+      'SUBSCRIPTION_UPDATE',
+      'medium',
+      `/admin/subscriptions/${subscription.id}`,
+      `Updated subscription tier to ${subscription.tier} for school ID: ${subscription.schoolId}`
+    );
   };
 
   const renewSubscription = (schoolId: string, monthsToAdd = 4) => {
+    const allowedAdmin =
+      adminSession &&
+      currentUser?.isAdmin &&
+      (adminSession.adminLevel === 'super_admin' ||
+        adminSession.adminLevel === 'system_admin' ||
+        (adminSession.adminLevel === 'department_admin' &&
+          (adminSession.departmentScope === 'finance' || adminSession.departmentScope === 'all')));
+    if (!allowedAdmin) {
+      logSecurityEvent({
+        eventType: 'AUTH_FAILURE_403',
+        severity: 'high',
+        actorEmail: currentUser?.email || 'unauthenticated',
+        ipAddress: 'client-session',
+        targetResource: `/admin/subscriptions/${schoolId}/renew`,
+        details: 'Blocked unauthorized subscription renewal attempt.',
+        status: 'blocked',
+      });
+      return;
+    }
     setSubscriptions((prev) =>
       (Array.isArray(prev) ? prev : []).map((sub) => {
         if (sub.schoolId === schoolId) {
@@ -419,11 +586,17 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
       eventType: 'SUBSCRIPTION_UPDATE',
       severity: 'low',
       actorEmail: adminSession?.adminEmail || 'system_admin',
-      ipAddress: '197.232.14.88',
+      ipAddress: 'client-session',
       targetResource: `/admin/subscriptions/${schoolId}/renew`,
       details: `Renewed subscription for school ${schoolId} by +${monthsToAdd} months.`,
       status: 'success',
     });
+    syncAdminActionToFirestore(
+      'SUBSCRIPTION_UPDATE',
+      'low',
+      `/admin/subscriptions/${schoolId}/renew`,
+      `Renewed subscription for school ${schoolId} by +${monthsToAdd} months.`
+    );
   };
 
   // Parent Student Mappings
@@ -444,43 +617,111 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     localStorage.setItem(STORAGE_KEYS.PARENT_STUDENT_MAPPINGS, JSON.stringify(parentStudentMappings));
   }, [parentStudentMappings]);
 
+  const canManageParentRoster = (): boolean =>
+    Boolean(
+      (adminSession && currentUser?.isAdmin) ||
+        (currentUser?.role === 'staff' &&
+          (currentUser.staffDivision === 'principal' || currentUser.staffDivision === 'finance'))
+    );
+
+  const isSchoolAuthorized = (schoolId?: string): boolean => {
+    if (adminSession && currentUser?.isAdmin) return true;
+    if (!currentUser) return false;
+    const target = schoolId || currentSchool.id;
+    const allowed = currentUser.authorizedSchoolIds?.length
+      ? currentUser.authorizedSchoolIds
+      : [currentUser.schoolId || currentSchool.id];
+    return allowed.includes(target);
+  };
+
   const addParentStudentMapping = (mapping: ParentStudentMapping) => {
-    setParentStudentMappings((prev) => [mapping, ...(Array.isArray(prev) ? prev : [])]);
+    const targetSchool = mapping.schoolId || currentSchool.id;
+    if (!canManageParentRoster() || !isSchoolAuthorized(targetSchool)) {
+      logSecurityEvent({
+        eventType: 'AUTH_FAILURE_403',
+        severity: 'high',
+        actorEmail: currentUser?.email || 'unauthenticated',
+        ipAddress: 'client-session',
+        targetResource: `/admin/parent-roster/${mapping.id}`,
+        details: `Blocked unauthorized parent-student mapping creation for school ${targetSchool}.`,
+        status: 'blocked',
+      });
+      return;
+    }
+    const scopedMapping = { ...mapping, schoolId: targetSchool };
+    setParentStudentMappings((prev) => [scopedMapping, ...(Array.isArray(prev) ? prev : [])]);
     logSecurityEvent({
       eventType: 'PARENT_PORTAL_CONFIG',
       severity: 'low',
       actorEmail: adminSession?.adminEmail || currentUser?.email || 'system_admin',
-      ipAddress: '197.232.14.88',
-      targetResource: `/admin/parent-roster/${mapping.id}`,
-      details: `Linked guardian ${mapping.guardianName} (${mapping.guardianEmail}) to student ${mapping.studentName} (${mapping.admissionNumber}).`,
+      ipAddress: 'client-session',
+      targetResource: `/admin/parent-roster/${scopedMapping.id}`,
+      details: `Linked guardian ${scopedMapping.guardianName} (${scopedMapping.guardianEmail}) to student ${scopedMapping.studentName} (${scopedMapping.admissionNumber}).`,
       status: 'success',
     });
-  };
-
-  const updateParentStudentMapping = (mapping: ParentStudentMapping) => {
-    setParentStudentMappings((prev) => (Array.isArray(prev) ? prev : []).map((m) => (m.id === mapping.id ? mapping : m)));
+    syncAdminActionToFirestore(
+      'PARENT_PORTAL_CONFIG',
+      'low',
+      `/admin/parent-roster/${scopedMapping.id}`,
+      `Linked guardian ${scopedMapping.guardianName} (${scopedMapping.guardianEmail}) to student ${scopedMapping.studentName} (${scopedMapping.admissionNumber}).`
+    );
   };
 
   const deleteParentStudentMapping = (id: string) => {
+    const target = parentStudentMappings.find((m) => m.id === id);
+    if (!canManageParentRoster() || (target && !isSchoolAuthorized(target.schoolId))) {
+      logSecurityEvent({
+        eventType: 'AUTH_FAILURE_403',
+        severity: 'high',
+        actorEmail: currentUser?.email || 'unauthenticated',
+        ipAddress: 'client-session',
+        targetResource: `/admin/parent-roster/${id}`,
+        details: `Blocked unauthorized parent-student mapping deletion (${id}).`,
+        status: 'blocked',
+      });
+      return;
+    }
     setParentStudentMappings((prev) => (Array.isArray(prev) ? prev : []).filter((m) => m.id !== id));
     logSecurityEvent({
       eventType: 'PARENT_PORTAL_CONFIG',
       severity: 'medium',
-      actorEmail: adminSession?.adminEmail || 'system_admin',
-      ipAddress: '197.232.14.88',
+      actorEmail: adminSession?.adminEmail || currentUser?.email || 'system_admin',
+      ipAddress: 'client-session',
       targetResource: `/admin/parent-roster/${id}`,
       details: `Removed parent-student mapping record ID: ${id}`,
       status: 'warning',
     });
+    syncAdminActionToFirestore(
+      'PARENT_PORTAL_CONFIG',
+      'medium',
+      `/admin/parent-roster/${id}`,
+      `Removed parent-student mapping record ID: ${id}`,
+      'warning'
+    );
   };
 
   const bulkImportParentStudentMappings = (mappings: ParentStudentMapping[]): { count: number; added: number; updated: number } => {
+    if (!canManageParentRoster()) {
+      logSecurityEvent({
+        eventType: 'AUTH_FAILURE_403',
+        severity: 'high',
+        actorEmail: currentUser?.email || 'unauthenticated',
+        ipAddress: 'client-session',
+        targetResource: '/admin/parent-roster/bulk-import',
+        details: 'Blocked unauthorized parent-student bulk import.',
+        status: 'blocked',
+      });
+      return { count: 0, added: 0, updated: 0 };
+    }
+    const scopedMappings = mappings
+      .filter((m) => isSchoolAuthorized(m.schoolId || currentSchool.id))
+      .map((m) => ({ ...m, schoolId: m.schoolId || currentSchool.id }));
     let addedCount = 0;
     let updatedCount = 0;
     setParentStudentMappings((prev) => {
       const safePrev = Array.isArray(prev) ? prev : [];
       const existingMap = new Map(safePrev.map((m) => [m.admissionNumber.toLowerCase(), m]));
-      mappings.forEach((m) => {
+      scopedMappings.forEach((m) => {
         const key = m.admissionNumber.toLowerCase();
         if (existingMap.has(key)) {
           existingMap.set(key, { ...existingMap.get(key)!, ...m });
@@ -495,16 +736,35 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     logSecurityEvent({
       eventType: 'PARENT_PORTAL_CONFIG',
       severity: 'medium',
-      actorEmail: adminSession?.adminEmail || 'system_admin',
-      ipAddress: '197.232.14.88',
+      actorEmail: adminSession?.adminEmail || currentUser?.email || 'system_admin',
+      ipAddress: 'client-session',
       targetResource: '/admin/parent-roster/bulk-import',
-      details: `Bulk imported ${mappings.length} records (${addedCount} added, ${updatedCount} updated).`,
+      details: `Bulk imported ${scopedMappings.length} records (${addedCount} added, ${updatedCount} updated).`,
       status: 'success',
     });
-    return { count: mappings.length, added: addedCount, updated: updatedCount };
+    syncAdminActionToFirestore(
+      'PARENT_PORTAL_CONFIG',
+      'medium',
+      '/admin/parent-roster/bulk-import',
+      `Bulk imported ${scopedMappings.length} records (${addedCount} added, ${updatedCount} updated).`
+    );
+    return { count: scopedMappings.length, added: addedCount, updated: updatedCount };
   };
 
   const toggleParentPortalAccess = (id: string) => {
+    const target = parentStudentMappings.find((m) => m.id === id);
+    if (!canManageParentRoster() || (target && !isSchoolAuthorized(target.schoolId))) {
+      logSecurityEvent({
+        eventType: 'AUTH_FAILURE_403',
+        severity: 'high',
+        actorEmail: currentUser?.email || 'unauthenticated',
+        ipAddress: 'client-session',
+        targetResource: `/admin/parent-roster/${id}/access`,
+        details: `Blocked unauthorized parent portal access toggle for ${id}.`,
+        status: 'blocked',
+      });
+      return;
+    }
     setParentStudentMappings((prev) =>
       (Array.isArray(prev) ? prev : []).map((m) => {
         if (m.id === id) {
@@ -514,12 +774,56 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
         return m;
       })
     );
+    logSecurityEvent({
+      eventType: 'PARENT_PORTAL_CONFIG',
+      severity: 'medium',
+      actorEmail: adminSession?.adminEmail || currentUser?.email || 'system_admin',
+      ipAddress: 'client-session',
+      targetResource: `/admin/parent-roster/${id}/access`,
+      details: `Toggled guardian portal access status for mapping ID: ${id}`,
+      status: 'warning',
+    });
+    syncAdminActionToFirestore(
+      'PARENT_PORTAL_CONFIG',
+      'medium',
+      `/admin/parent-roster/${id}/access`,
+      `Toggled guardian portal access status for mapping ID: ${id}`,
+      'warning'
+    );
   };
 
   const generateParentAccessCode = (id: string): string => {
+    const target = parentStudentMappings.find((m) => m.id === id);
+    if (!canManageParentRoster() || (target && !isSchoolAuthorized(target.schoolId))) {
+      logSecurityEvent({
+        eventType: 'AUTH_FAILURE_403',
+        severity: 'high',
+        actorEmail: currentUser?.email || 'unauthenticated',
+        ipAddress: 'client-session',
+        targetResource: `/admin/parent-roster/${id}/access-code`,
+        details: `Blocked unauthorized parent access code regeneration for ${id}.`,
+        status: 'blocked',
+      });
+      return '';
+    }
     const newCode = `SHULE-PRNT-${Math.floor(1000 + Math.random() * 9000)}`;
     setParentStudentMappings((prev) =>
       (Array.isArray(prev) ? prev : []).map((m) => (m.id === id ? { ...m, accessCode: newCode } : m))
+    );
+    logSecurityEvent({
+      eventType: 'PARENT_PORTAL_CONFIG',
+      severity: 'low',
+      actorEmail: adminSession?.adminEmail || currentUser?.email || 'system_admin',
+      ipAddress: 'client-session',
+      targetResource: `/admin/parent-roster/${id}/access-code`,
+      details: `Regenerated parent portal access code for mapping ID: ${id}`,
+      status: 'success',
+    });
+    syncAdminActionToFirestore(
+      'PARENT_PORTAL_CONFIG',
+      'low',
+      `/admin/parent-roster/${id}/access-code`,
+      `Regenerated parent portal access code for mapping ID: ${id}`
     );
     return newCode;
   };
@@ -542,16 +846,31 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     localStorage.setItem(STORAGE_KEYS.RECEIPT_CONFIG, JSON.stringify(feeReceiptConfig));
   }, [feeReceiptConfig]);
 
+  const canManageFinanceTemplates = (): boolean =>
+    Boolean(
+      (adminSession && currentUser?.isAdmin) ||
+        (currentUser?.role === 'staff' &&
+          (currentUser.staffDivision === 'finance' || currentUser.staffDivision === 'principal'))
+    );
+
   const updateFeeReceiptConfig = (newConfig: Partial<FeeReceiptTemplateConfig>) => {
+    if (!canManageFinanceTemplates()) return;
     setFeeReceiptConfig((prev) => ({
       ...prev,
       ...newConfig,
       updatedAt: new Date().toISOString().replace('T', ' ').slice(0, 19),
       updatedBy: adminSession?.adminName || currentUser?.name || 'Administrator',
     }));
+    syncAdminActionToFirestore(
+      'SETTINGS_UPDATE',
+      'low',
+      '/admin/receipt-customizer',
+      'Updated Fee Receipt template configuration.'
+    );
   };
 
   const addCustomReceiptField = (field: Omit<CustomReceiptField, 'id'>) => {
+    if (!canManageFinanceTemplates()) return;
     const newField: CustomReceiptField = {
       ...field,
       id: `field-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
@@ -566,6 +885,7 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
   };
 
   const updateCustomReceiptField = (fieldId: string, updates: Partial<CustomReceiptField>) => {
+    if (!canManageFinanceTemplates()) return;
     setFeeReceiptConfig((prev) => ({
       ...prev,
       customFields: (prev.customFields || []).map((f) =>
@@ -577,6 +897,7 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
   };
 
   const deleteCustomReceiptField = (fieldId: string) => {
+    if (!canManageFinanceTemplates()) return;
     setFeeReceiptConfig((prev) => ({
       ...prev,
       customFields: (prev.customFields || []).filter((f) => f.id !== fieldId),
@@ -586,6 +907,7 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
   };
 
   const addStandardFeeItem = (item: Omit<StandardFeeItemConfig, 'id'>) => {
+    if (!canManageFinanceTemplates()) return;
     const newItem: StandardFeeItemConfig = {
       ...item,
       id: `fee-item-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
@@ -599,6 +921,7 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
   };
 
   const updateStandardFeeItem = (itemId: string, updates: Partial<StandardFeeItemConfig>) => {
+    if (!canManageFinanceTemplates()) return;
     setFeeReceiptConfig((prev) => ({
       ...prev,
       standardFeeItems: (prev.standardFeeItems || []).map((item) =>
@@ -610,6 +933,7 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
   };
 
   const deleteStandardFeeItem = (itemId: string) => {
+    if (!canManageFinanceTemplates()) return;
     setFeeReceiptConfig((prev) => ({
       ...prev,
       standardFeeItems: (prev.standardFeeItems || []).filter((item) => item.id !== itemId),
@@ -619,6 +943,7 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
   };
 
   const resetReceiptConfigToDefault = (presetKey?: string) => {
+    if (!canManageFinanceTemplates()) return;
     let newConfig = { ...DEFAULT_FEE_RECEIPT_CONFIG };
     if (presetKey && RECEIPT_PRESETS[presetKey]) {
       newConfig = { ...DEFAULT_FEE_RECEIPT_CONFIG, ...RECEIPT_PRESETS[presetKey] };
@@ -646,16 +971,31 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     localStorage.setItem(STORAGE_KEYS.CBC_REPORT_CARD_CONFIG, JSON.stringify(cbcReportCardConfig));
   }, [cbcReportCardConfig]);
 
+  const canManageAcademicTemplates = (): boolean =>
+    Boolean(
+      (adminSession && currentUser?.isAdmin) ||
+        (currentUser?.role === 'staff' &&
+          (currentUser.staffDivision === 'teacher' || currentUser.staffDivision === 'principal'))
+    );
+
   const updateCBCReportCardConfig = (newConfig: Partial<CBCReportCardConfig>) => {
+    if (!canManageAcademicTemplates()) return;
     setCbcReportCardConfig((prev) => ({
       ...prev,
       ...newConfig,
       updatedAt: new Date().toISOString().replace('T', ' ').slice(0, 19),
       updatedBy: adminSession?.adminName || currentUser?.name || 'Academic Administrator',
     }));
+    syncAdminActionToFirestore(
+      'SETTINGS_UPDATE',
+      'low',
+      '/admin/cbc-customizer',
+      'Updated CBC Report Card template configuration.'
+    );
   };
 
   const applyCBCPreset = (presetId: string) => {
+    if (!canManageAcademicTemplates()) return;
     const preset = CBC_TEMPLATE_PRESETS.find((p) => p.id === presetId);
     if (!preset) return;
 
@@ -679,10 +1019,12 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
   };
 
   const resetCBCReportCardConfig = () => {
+    if (!canManageAcademicTemplates()) return;
     setCbcReportCardConfig({ ...DEFAULT_CBC_REPORT_CARD_CONFIG });
   };
 
   const addCBCSubject = (subject: Omit<CBCSubjectItemConfig, 'id'>) => {
+    if (!canManageAcademicTemplates()) return;
     const newSubject: CBCSubjectItemConfig = {
       ...subject,
       id: `subj-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
@@ -696,6 +1038,7 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
   };
 
   const updateCBCSubject = (subjectId: string, updates: Partial<CBCSubjectItemConfig>) => {
+    if (!canManageAcademicTemplates()) return;
     setCbcReportCardConfig((prev) => ({
       ...prev,
       customSubjects: (prev.customSubjects || []).map((sub) =>
@@ -707,6 +1050,7 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
   };
 
   const deleteCBCSubject = (subjectId: string) => {
+    if (!canManageAcademicTemplates()) return;
     setCbcReportCardConfig((prev) => ({
       ...prev,
       customSubjects: (prev.customSubjects || []).filter((sub) => sub.id !== subjectId),
@@ -716,6 +1060,7 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
   };
 
   const toggleCBCCompetency = (competencyId: string, enabled?: boolean) => {
+    if (!canManageAcademicTemplates()) return;
     setCbcReportCardConfig((prev) => ({
       ...prev,
       competencies: (prev.competencies || []).map((comp) =>
@@ -729,6 +1074,7 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
   };
 
   const updateCBCCompetency = (competencyId: string, updates: Partial<CBCCompetencyItem>) => {
+    if (!canManageAcademicTemplates()) return;
     setCbcReportCardConfig((prev) => ({
       ...prev,
       competencies: (prev.competencies || []).map((comp) =>
@@ -740,6 +1086,7 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
   };
 
   const toggleCBCValue = (valueId: string, enabled?: boolean) => {
+    if (!canManageAcademicTemplates()) return;
     setCbcReportCardConfig((prev) => ({
       ...prev,
       values: (prev.values || []).map((val) =>
@@ -753,6 +1100,7 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
   };
 
   const updateCBCValue = (valueId: string, updates: Partial<CBCValueItem>) => {
+    if (!canManageAcademicTemplates()) return;
     setCbcReportCardConfig((prev) => ({
       ...prev,
       values: (prev.values || []).map((val) =>
@@ -764,6 +1112,7 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
   };
 
   const updateCBCPerformanceLevel = (code: 'EE' | 'ME' | 'AE' | 'BE', updates: Partial<CBCPerformanceLevelConfig>) => {
+    if (!canManageAcademicTemplates()) return;
     setCbcReportCardConfig((prev) => ({
       ...prev,
       performanceLevels: (prev.performanceLevels || []).map((pl) =>
@@ -775,12 +1124,17 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
   };
 
 
-  // System Users (IAM Directory)
+  // System Users (IAM Directory) - merge new built-in demo accounts safely without losing custom entries
   const [systemUsers, setSystemUsers] = useState<UserAccount[]>(() => {
     const saved = localStorage.getItem(STORAGE_KEYS.SYSTEM_USERS);
     if (saved) {
       try {
-        return JSON.parse(saved);
+        const parsed = JSON.parse(saved) as UserAccount[];
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          const existingIds = new Set(parsed.map((u) => u.id));
+          const missingBuiltins = DEMO_ACCOUNTS.filter((d) => !existingIds.has(d.id));
+          return [...parsed, ...missingBuiltins];
+        }
       } catch (e) {
         return DEMO_ACCOUNTS;
       }
@@ -809,39 +1163,87 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     localStorage.setItem(STORAGE_KEYS.AUDIT_LOGS, JSON.stringify(auditLogs));
   }, [auditLogs]);
 
-  const logSecurityEvent = (event: Omit<SecurityAuditLog, 'id' | 'timestamp'>) => {
+  const logSecurityEvent = useCallback((event: Omit<SecurityAuditLog, 'id' | 'timestamp'>) => {
     const newLog: SecurityAuditLog = {
       ...event,
       id: `log-${Date.now()}-${Math.floor(100 + Math.random() * 900)}`,
       timestamp: new Date().toISOString().replace('T', ' ').substring(0, 19),
     };
     setAuditLogs((prev) => [newLog, ...prev.slice(0, 99)]); // Keep last 100 entries
-  };
+  }, []);
 
-  const clearAuditLogs = () => {
-    setAuditLogs([]);
-    localStorage.removeItem(STORAGE_KEYS.AUDIT_LOGS);
-  };
+  const [currentUser, setCurrentUser] = useState<UserAccount | null>(() => {
+    const saved = localStorage.getItem(STORAGE_KEYS.AUTH_USER);
+    if (saved) {
+      try {
+        const parsed = JSON.parse(saved) as UserAccount;
+        if (!parsed || typeof parsed !== 'object') return null;
+        if (!parsed.authProvider || parsed.authProvider === 'demo') {
+          return {
+            ...parsed,
+            isAdmin: false,
+            role: parsed.role === 'parent' ? 'parent' : 'staff',
+            staffDivision: parsed.staffDivision === 'admin' ? 'teacher' : parsed.staffDivision,
+          };
+        }
+        return parsed;
+      } catch {
+        return null;
+      }
+    }
+    return null;
+  });
 
   // Admin 2FA Session state
   const [adminSession, setAdminSession] = useState<AdminSession | null>(() => {
     const saved = localStorage.getItem(STORAGE_KEYS.ADMIN_SESSION);
     if (saved) {
       try {
-        const parsed: AdminSession = JSON.parse(saved);
-        // Check if expired
-        if (new Date(parsed.expiresAt).getTime() > Date.now()) {
-          return parsed;
+        const parsed = JSON.parse(saved) as AdminSession;
+        if (parsed && parsed.adminUid && new Date(parsed.expiresAt).getTime() > Date.now()) {
+          return {
+            ...parsed,
+            adminLevel: parsed.adminLevel || 'department_admin',
+            departmentScope: parsed.departmentScope || 'operations',
+          };
         } else {
           localStorage.removeItem(STORAGE_KEYS.ADMIN_SESSION);
           return null;
         }
-      } catch (e) {
+      } catch {
         return null;
       }
     }
     return null;
   });
+
+  const adminSessionRef = useRef<AdminSession | null>(adminSession);
+  useEffect(() => {
+    adminSessionRef.current = adminSession;
+  }, [adminSession]);
+
+  const syncAdminActionToFirestore = useCallback(
+    (
+      eventType: string,
+      severity: 'low' | 'medium' | 'high' | 'critical',
+      targetResource: string,
+      details: string,
+      status: 'success' | 'blocked' | 'warning' = 'success'
+    ) => {
+      const currentAdminSess = adminSessionRef.current;
+      if (auth.currentUser?.emailVerified && currentAdminSess) {
+        void appendFirebaseAdminAuditLog({
+          eventType,
+          severity,
+          actorAdminLevel: currentAdminSess.adminLevel,
+          targetResource,
+          details,
+          status,
+        }).catch(() => {});
+      }
+    },
+    []
+  );
 
   // Emergency Broadcast State
   const [emergencyBroadcast, setEmergencyBroadcastState] = useState<EmergencyBroadcast>(() => {
@@ -859,164 +1261,268 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
       message: 'System is running normally under active security telemetry and 2-step verification protocol.',
       severity: 'info',
       updatedAt: '2026-09-13 08:00:00',
-      updatedBy: 'National Directorate Overseer',
+      updatedBy: 'Super Administrator',
     };
   });
 
   const setEmergencyBroadcast = (broadcast: EmergencyBroadcast) => {
-    setEmergencyBroadcastState(broadcast);
-    localStorage.setItem(STORAGE_KEYS.EMERGENCY, JSON.stringify(broadcast));
-    logSecurityEvent({
-      eventType: 'EMERGENCY_LOCKDOWN',
-      severity: broadcast.enabled ? 'high' : 'low',
-      actorEmail: adminSession?.adminEmail || 'admin@shule101.gov',
-      ipAddress: '197.232.14.88',
-      targetResource: '/admin/broadcast',
-      details: broadcast.enabled
-        ? `Emergency Broadcast activated: "${broadcast.title}" (${broadcast.severity})`
-        : 'Emergency Broadcast deactivated.',
-      status: 'warning',
-    });
-  };
-
-  // 2FA Verification Handler
-  const verifyAdmin2FA = (
-    email: string,
-    code: string,
-    method: 'totp' | 'email_otp' | 'recovery_key',
-    actorName?: string
-  ): { success: boolean; error?: string } => {
-    const cleanEmail = email.trim().toLowerCase();
-    const cleanCode = code.trim().replace(/\s+/g, '').replace(/-/g, '');
-
-    // Check if account exists or is designated admin
-    const account = systemUsers.find((u) => u.email.toLowerCase() === cleanEmail);
-    const isAuthorizedAdminEmail =
-      cleanEmail.includes('admin') ||
-      cleanEmail === 'principal@shule101.edu' ||
-      cleanEmail.endsWith('.gov') ||
-      account?.isAdmin ||
-      account?.role === 'admin';
-
-    if (!isAuthorizedAdminEmail) {
+    if (!adminSession || !currentUser?.isAdmin) {
       logSecurityEvent({
         eventType: 'AUTH_FAILURE_403',
         severity: 'high',
-        actorEmail: cleanEmail || 'unauthorized@attempt.org',
-        ipAddress: '192.168.1.104',
+        actorEmail: currentUser?.email || 'unauthenticated',
+        ipAddress: 'client-session',
+        targetResource: '/admin/broadcast',
+        details: 'Blocked unauthorized emergency broadcast modification attempt.',
+        status: 'blocked',
+      });
+      return;
+    }
+    setEmergencyBroadcastState(broadcast);
+    localStorage.setItem(STORAGE_KEYS.EMERGENCY, JSON.stringify(broadcast));
+    const msg = broadcast.enabled
+      ? `Emergency Broadcast activated: "${broadcast.title}" (${broadcast.severity})`
+      : 'Emergency Broadcast deactivated.';
+    logSecurityEvent({
+      eventType: 'EMERGENCY_LOCKDOWN',
+      severity: broadcast.enabled ? 'high' : 'low',
+      actorEmail: adminSession?.adminEmail || currentUser?.email || 'directorate@shule101.edu',
+      ipAddress: 'client-session',
+      targetResource: '/admin/broadcast',
+      details: msg,
+      status: 'warning',
+    });
+    syncAdminActionToFirestore('EMERGENCY_LOCKDOWN', broadcast.enabled ? 'high' : 'low', '/admin/broadcast', msg, 'warning');
+  };
+
+  // Real Firebase Admin & Second-Factor Verification Handler
+  const verifyAdmin2FA = useCallback(async (
+    email: string,
+    secret: string,
+    method: 'totp' | 'firebase_password' | 'firebase_google' | 'recovery_key',
+    actorName?: string
+  ): Promise<{ success: boolean; error?: string }> => {
+    const fbUser = auth.currentUser;
+    const cleanEmail = (fbUser?.email || email || '').trim().toLowerCase();
+
+    if (!fbUser) {
+      return {
+        success: false,
+        error: '403 Forbidden: Sign in with your verified Firebase Administrator account first.',
+      };
+    }
+
+    if (!fbUser.emailVerified) {
+      return {
+        success: false,
+        error: '403 Forbidden: Your Firebase email address must be verified before accessing Directorate Admin.',
+      };
+    }
+
+    const adminCheck = await checkIsFirebaseAdmin(fbUser);
+    if (!adminCheck.isAdmin) {
+      logSecurityEvent({
+        eventType: 'AUTH_FAILURE_403',
+        severity: 'high',
+        actorEmail: cleanEmail || fbUser.uid,
+        ipAddress: 'client-session',
         targetResource: '/admin',
-        details: `Access Denied (403): Email ${cleanEmail} is not authorized for Master Administrative 2FA clearance.`,
+        details: `Access Denied (403): Firebase UID ${fbUser.uid} (${cleanEmail}) is not registered in /admins.`,
         status: 'blocked',
       });
       return {
         success: false,
-        error: '403 Forbidden: This email address does not have master administrative clearance in the national directory.',
+        error: '403 Forbidden: Only administrators explicitly added and approved by the Super Administrator can access the Admin Portal.',
       };
     }
 
+    const account = systemUsers.find((u) => u.email.toLowerCase() === cleanEmail);
     if (account?.isLocked) {
       logSecurityEvent({
         eventType: 'AUTH_FAILURE_403',
         severity: 'critical',
         actorEmail: cleanEmail,
-        ipAddress: '192.168.1.104',
+        ipAddress: 'client-session',
         targetResource: '/admin',
         details: `Access Denied (403): Account ${cleanEmail} is currently locked by security governance.`,
         status: 'blocked',
       });
       return {
         success: false,
-        error: '403 Forbidden: This administrator account has been locked. Contact National Directorate Security.',
+        error: '403 Forbidden: This administrator account has been locked.',
       };
     }
 
-    // Validate 2FA code
-    // Accepted codes:
-    // - Recovery key: "SHULE-ADMIN-SECURE-2026-KEY" (or clean "SHULEADMINSECURE2026KEY")
-    // - Email OTP: "849201" or any 6-digit code
-    // - TOTP: any 6-digit code
-    let codeValid = false;
-    if (method === 'recovery_key') {
-      codeValid = cleanCode.toUpperCase() === 'SHULEADMINSECURE2026KEY' || cleanCode.toUpperCase().includes('SHULE');
-    } else {
-      // 6 digits
-      codeValid = cleanCode.length === 6 && /^\d+$/.test(cleanCode);
-    }
-
-    if (!codeValid) {
+    try {
+      if (method === 'totp') {
+        const totpResult = await verifyAdminTotpChallenge(secret);
+        if (!totpResult.valid) {
+          logSecurityEvent({
+            eventType: 'AUTH_FAILURE_403',
+            severity: 'high',
+            actorEmail: cleanEmail,
+            ipAddress: 'client-session',
+            targetResource: '/admin/2fa',
+            details: totpResult.reason || `Failed Authenticator App (TOTP) verification for ${cleanEmail}.`,
+            status: 'blocked',
+          });
+          void appendFirebaseAdminAuditLog({
+            eventType: 'AUTH_FAILURE_403',
+            severity: 'high',
+            actorAdminLevel: adminCheck.adminLevel || undefined,
+            targetResource: '/admin/2fa',
+            details: totpResult.reason || `Rejected Authenticator App (TOTP) attempt by ${cleanEmail}.`,
+            status: 'blocked',
+          }).catch(() => {});
+          return {
+            success: false,
+            error: totpResult.reason || 'Invalid 6-digit Authenticator code.',
+          };
+        }
+      } else if (method === 'recovery_key') {
+        const recResult = await verifyAdminRecoveryKey(secret);
+        if (!recResult.valid) {
+          logSecurityEvent({
+            eventType: 'AUTH_FAILURE_403',
+            severity: 'medium',
+            actorEmail: cleanEmail,
+            ipAddress: 'client-session',
+            targetResource: '/admin/2fa',
+            details: recResult.reason || `Failed Institutional Recovery Key verification for ${cleanEmail}.`,
+            status: 'blocked',
+          });
+          void appendFirebaseAdminAuditLog({
+            eventType: 'AUTH_FAILURE_403',
+            severity: 'high',
+            actorAdminLevel: adminCheck.adminLevel || undefined,
+            targetResource: '/admin/2fa',
+            details: recResult.reason || `Rejected Institutional Recovery Key attempt by ${cleanEmail}.`,
+            status: 'blocked',
+          }).catch(() => {});
+          return {
+            success: false,
+            error: recResult.reason || 'Invalid Institutional Recovery Key.',
+          };
+        }
+      } else if (method === 'firebase_google') {
+        const reauthedUser = await reauthenticateFirebaseAdminWithGoogle();
+        const recheck = await checkIsFirebaseAdmin(reauthedUser);
+        if (!recheck.isAdmin) {
+          return {
+            success: false,
+            error: '403 Forbidden: Re-authenticated Google account does not hold active admin clearance.',
+          };
+        }
+      } else {
+        if (!secret) {
+          return {
+            success: false,
+            error: 'Please enter your Firebase account password to confirm your admin session.',
+          };
+        }
+        await reauthenticateFirebaseAdminWithPassword(secret);
+      }
+    } catch (err) {
+      const msg = mapFirebaseAuthError(err);
       logSecurityEvent({
         eventType: 'AUTH_FAILURE_403',
         severity: 'medium',
         actorEmail: cleanEmail,
-        ipAddress: '192.168.1.104',
+        ipAddress: 'client-session',
         targetResource: '/admin/2fa',
-        details: `Failed 2-Step Authentication attempt for ${cleanEmail} using method ${method}. Invalid code.`,
+        details: `Admin re-authentication failed (${method}) for ${cleanEmail}: ${msg}`,
         status: 'blocked',
       });
       return {
         success: false,
-        error: 'Invalid verification code. Please enter the valid 6-digit OTP code or Master Recovery Key.',
+        error: msg,
       };
     }
 
-    // Success! Generate Admin Session
     const now = new Date();
-    const expires = new Date(now.getTime() + 2 * 60 * 60 * 1000); // 2 hours
-    const token = `adm_token_${Date.now()}_${Math.random().toString(36).substring(2, 10)}`;
-    const adminName = actorName || account?.name || (cleanEmail.includes('admin') ? 'Master System Administrator' : 'Administrator');
+    const expires = new Date(now.getTime() + 2 * 60 * 60 * 1000);
+    const token = `adm_session_${Date.now()}_${Math.random().toString(36).substring(2, 10)}`;
+    const resolvedLevel = adminCheck.adminLevel || 'department_admin';
+    const resolvedScope =
+      adminCheck.departmentScope || (resolvedLevel === 'department_admin' ? 'operations' : 'all');
+    const clearanceLevel: AdminSession['clearanceLevel'] =
+      resolvedLevel === 'super_admin'
+        ? 'Super Administrator'
+        : resolvedLevel === 'system_admin'
+        ? 'System Administrator'
+        : 'Department Administrator';
+    const adminName =
+      actorName ||
+      adminCheck.adminRecord?.displayName ||
+      fbUser.displayName ||
+      account?.name ||
+      'Directorate Administrator';
 
     const sessionObj: AdminSession = {
       token,
+      adminUid: fbUser.uid,
       adminEmail: cleanEmail,
       adminName,
       verifiedAt: now.toISOString().replace('T', ' ').substring(0, 19),
       expiresAt: expires.toISOString(),
       twoFactorMethod: method,
-      clearanceLevel: 'Master System Administrator',
+      adminLevel: resolvedLevel,
+      departmentScope: resolvedScope,
+      clearanceLevel,
     };
 
     setAdminSession(sessionObj);
     localStorage.setItem(STORAGE_KEYS.ADMIN_SESSION, JSON.stringify(sessionObj));
 
-    // Also update current user if not already set or elevate
-    if (!currentUser || currentUser.email.toLowerCase() !== cleanEmail) {
-      const adminUser: UserAccount = account || {
-        id: `usr-admin-${Date.now()}`,
-        name: adminName,
-        email: cleanEmail,
-        role: 'admin',
-        staffDivision: 'admin',
-        isAdmin: true,
-        twoFactorEnabled: true,
-        title: 'Master System Administrator • 2FA Verified',
-        schoolId: currentSchool.id,
-        schoolName: currentSchool.name,
-      };
-      setCurrentUser(adminUser);
-      localStorage.setItem(STORAGE_KEYS.AUTH_USER, JSON.stringify(adminUser));
-      setActiveRoleState('staff');
-    }
+    const hydratedAdminUser: UserAccount = {
+      id: fbUser.uid,
+      name: adminName,
+      email: cleanEmail,
+      role: 'admin',
+      staffDivision: 'admin',
+      isAdmin: true,
+      twoFactorEnabled: true,
+      title: adminCheck.adminRecord?.title || clearanceLevel,
+      schoolId: currentUser?.schoolId || currentSchool.id,
+      schoolName: currentUser?.schoolName || currentSchool.name,
+      emailVerified: fbUser.emailVerified,
+      authProvider: fbUser.providerData?.some((p) => p.providerId === 'google.com')
+        ? 'firebase_google'
+        : 'firebase_email',
+    };
+    setCurrentUser(hydratedAdminUser);
+    localStorage.setItem(STORAGE_KEYS.AUTH_USER, JSON.stringify(hydratedAdminUser));
+    setActiveRoleState('staff');
 
     logSecurityEvent({
       eventType: 'AUTH_SUCCESS_2FA',
       severity: 'low',
       actorEmail: cleanEmail,
-      ipAddress: '197.232.14.88',
+      ipAddress: 'client-session',
       targetResource: '/admin',
-      details: `2-Step Authentication successful (${method.toUpperCase()}). Master Administrator session established.`,
+      details: `Verified ${clearanceLevel} (${resolvedScope}) Firebase Admin session established via ${method}.`,
       status: 'success',
     });
 
-    return { success: true };
-  };
+    void appendFirebaseAdminAuditLog({
+      eventType: 'AUTH_SUCCESS_2FA',
+      severity: 'low',
+      actorAdminLevel: resolvedLevel,
+      targetResource: '/admin',
+      details: `${clearanceLevel} ${adminName} (${cleanEmail}) entered Directorate Console via ${method}.`,
+      status: 'success',
+    }).catch(() => {});
 
-  const logoutAdminSession = () => {
+    return { success: true };
+  }, [systemUsers, currentUser, currentSchool, logSecurityEvent]);
+
+  const logoutAdminSession = useCallback(() => {
     if (adminSession) {
       logSecurityEvent({
         eventType: 'AUTH_SUCCESS_2FA',
         severity: 'low',
         actorEmail: adminSession.adminEmail,
-        ipAddress: '197.232.14.88',
+        ipAddress: 'client-session',
         targetResource: '/admin/logout',
         details: 'Master Administrator ended session and revoked 2FA token.',
         status: 'success',
@@ -1024,63 +1530,172 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     }
     setAdminSession(null);
     localStorage.removeItem(STORAGE_KEYS.ADMIN_SESSION);
-  };
+  }, [adminSession, logSecurityEvent]);
 
-  // IAM User Management Handlers
+  // IAM User Management Handlers (Directorate Admin Only)
   const addSystemUser = (user: UserAccount) => {
-    setSystemUsers((prev) => [user, ...prev.filter((u) => u.id !== user.id)]);
+    if (!adminSession || !currentUser?.isAdmin) {
+      logSecurityEvent({
+        eventType: 'AUTH_FAILURE_403',
+        severity: 'high',
+        actorEmail: currentUser?.email || 'unauthenticated',
+        ipAddress: 'client-session',
+        targetResource: `/admin/users/${user.id}`,
+        details: 'Blocked unauthorized IAM directory user creation attempt.',
+        status: 'blocked',
+      });
+      return;
+    }
+    const safeRole: 'staff' | 'parent' = user.role === 'parent' ? 'parent' : 'staff';
+    const sanitizedUser: UserAccount = {
+      ...user,
+      role: safeRole,
+      staffDivision:
+        safeRole === 'parent'
+          ? undefined
+          : user.staffDivision === 'principal' || user.staffDivision === 'finance'
+          ? user.staffDivision
+          : 'teacher',
+      authorizedSchoolIds: user.authorizedSchoolIds?.length
+        ? user.authorizedSchoolIds
+        : [user.schoolId || currentSchool.id],
+      accountStatus: user.accountStatus || 'active',
+      isAdmin: false,
+    };
+    setSystemUsers((prev) => [sanitizedUser, ...prev.filter((u) => u.id !== sanitizedUser.id)]);
+    const details = `Created user directory entry: ${sanitizedUser.name} (${sanitizedUser.email}, Role: ${sanitizedUser.role}/${sanitizedUser.staffDivision || 'N/A'}).`;
     logSecurityEvent({
       eventType: 'USER_PERMISSION_CHANGED',
       severity: 'medium',
-      actorEmail: adminSession?.adminEmail || 'admin@shule101.gov',
-      ipAddress: '197.232.14.88',
-      targetResource: `/admin/users/${user.id}`,
-      details: `Created new user account: ${user.name} (${user.email}, Role: ${user.role}/${user.staffDivision || 'N/A'}).`,
+      actorEmail: adminSession?.adminEmail || currentUser?.email || 'directorate@shule101.edu',
+      ipAddress: 'client-session',
+      targetResource: `/admin/users/${sanitizedUser.id}`,
+      details,
       status: 'success',
     });
+    syncAdminActionToFirestore('USER_PERMISSION_CHANGED', 'medium', `/admin/users/${sanitizedUser.id}`, details);
   };
 
-  const updateSystemUser = (user: UserAccount) => {
-    setSystemUsers((prev) => prev.map((u) => (u.id === user.id ? user : u)));
+  const updateSystemUser = (updatedUser: UserAccount) => {
+    if (!adminSession || !currentUser?.isAdmin) {
+      logSecurityEvent({
+        eventType: 'AUTH_FAILURE_403',
+        severity: 'high',
+        actorEmail: currentUser?.email || 'unauthenticated',
+        ipAddress: 'client-session',
+        targetResource: `/admin/users/${updatedUser.id}`,
+        details: 'Blocked unauthorized IAM user modification attempt.',
+        status: 'blocked',
+      });
+      return;
+    }
+    const existing = systemUsers.find((u) => u.id === updatedUser.id);
+    if (!existing) return;
+    if ((existing.role === 'admin' || existing.isAdmin) && adminSession?.adminLevel !== 'super_admin') {
+      return;
+    }
+
+    const safeRole: 'staff' | 'parent' = updatedUser.role === 'parent' ? 'parent' : 'staff';
+    const safeDivision =
+      safeRole === 'parent'
+        ? undefined
+        : updatedUser.staffDivision === 'principal' || updatedUser.staffDivision === 'finance'
+        ? updatedUser.staffDivision
+        : 'teacher';
+
+    const sanitized: UserAccount = {
+      ...existing,
+      ...updatedUser,
+      id: existing.id,
+      role: existing.role === 'admin' ? existing.role : safeRole,
+      staffDivision: existing.role === 'admin' ? existing.staffDivision : safeDivision,
+      assignedClass: safeDivision === 'teacher' ? updatedUser.assignedClass : undefined,
+      isAdmin: existing.role === 'admin' ? Boolean(existing.isAdmin) : false,
+    };
+
+    setSystemUsers((prev) => prev.map((u) => (u.id === existing.id ? sanitized : u)));
+    const details = `Updated staff profile for ${sanitized.name} (${sanitized.email}): Role ${sanitized.role}/${sanitized.staffDivision || 'N/A'}, School ${sanitized.schoolName || sanitized.schoolId}.`;
     logSecurityEvent({
       eventType: 'USER_PERMISSION_CHANGED',
       severity: 'medium',
-      actorEmail: adminSession?.adminEmail || 'admin@shule101.gov',
-      ipAddress: '197.232.14.88',
-      targetResource: `/admin/users/${user.id}`,
-      details: `Updated permissions/details for ${user.name} (${user.email}).`,
+      actorEmail: adminSession?.adminEmail || currentUser?.email || 'directorate@shule101.edu',
+      ipAddress: 'client-session',
+      targetResource: `/admin/users/${sanitized.id}`,
+      details,
       status: 'success',
     });
+    syncAdminActionToFirestore('USER_PERMISSION_CHANGED', 'medium', `/admin/users/${sanitized.id}`, details);
   };
 
   const deleteSystemUser = (userId: string) => {
+    if (!adminSession || !currentUser?.isAdmin) {
+      logSecurityEvent({
+        eventType: 'AUTH_FAILURE_403',
+        severity: 'high',
+        actorEmail: currentUser?.email || 'unauthenticated',
+        ipAddress: 'client-session',
+        targetResource: `/admin/users/${userId}`,
+        details: 'Blocked unauthorized IAM user deletion attempt.',
+        status: 'blocked',
+      });
+      return;
+    }
     const target = systemUsers.find((u) => u.id === userId);
+    if (target && (target.role === 'admin' || target.isAdmin) && adminSession?.adminLevel !== 'super_admin') {
+      return;
+    }
     setSystemUsers((prev) => prev.filter((u) => u.id !== userId));
+    const details = `Removed local IAM user profile: ${target?.name || userId} (${target?.email || 'N/A'}).`;
     logSecurityEvent({
       eventType: 'USER_PERMISSION_CHANGED',
       severity: 'high',
-      actorEmail: adminSession?.adminEmail || 'admin@shule101.gov',
-      ipAddress: '197.232.14.88',
+      actorEmail: adminSession?.adminEmail || currentUser?.email || 'directorate@shule101.edu',
+      ipAddress: 'client-session',
       targetResource: `/admin/users/${userId}`,
-      details: `Deleted user profile: ${target?.name || userId} (${target?.email || 'N/A'}).`,
+      details,
       status: 'warning',
     });
+    syncAdminActionToFirestore('USER_PERMISSION_CHANGED', 'high', `/admin/users/${userId}`, details, 'warning');
   };
 
   const toggleUserLock = (userId: string) => {
+    if (!adminSession || !currentUser?.isAdmin) {
+      logSecurityEvent({
+        eventType: 'AUTH_FAILURE_403',
+        severity: 'high',
+        actorEmail: currentUser?.email || 'unauthenticated',
+        ipAddress: 'client-session',
+        targetResource: `/admin/users/${userId}`,
+        details: 'Blocked unauthorized account lock/unlock attempt.',
+        status: 'blocked',
+      });
+      return;
+    }
+    const target = systemUsers.find((u) => u.id === userId);
+    if (target && (target.role === 'admin' || target.isAdmin) && adminSession?.adminLevel !== 'super_admin') {
+      return;
+    }
     setSystemUsers((prev) =>
       prev.map((u) => {
         if (u.id === userId) {
           const nextLocked = !u.isLocked;
+          const details = `${nextLocked ? 'Locked' : 'Unlocked'} account access for ${u.name} (${u.email}).`;
           logSecurityEvent({
             eventType: nextLocked ? 'ACCOUNT_LOCKED' : 'ACCOUNT_UNLOCKED',
             severity: nextLocked ? 'high' : 'low',
-            actorEmail: adminSession?.adminEmail || 'admin@shule101.gov',
-            ipAddress: '197.232.14.88',
+            actorEmail: adminSession?.adminEmail || currentUser?.email || 'directorate@shule101.edu',
+            ipAddress: 'client-session',
             targetResource: `/admin/users/${userId}`,
-            details: `${nextLocked ? 'Locked' : 'Unlocked'} account access for ${u.name} (${u.email}).`,
+            details,
             status: nextLocked ? 'warning' : 'success',
           });
+          syncAdminActionToFirestore(
+            nextLocked ? 'ACCOUNT_LOCKED' : 'ACCOUNT_UNLOCKED',
+            nextLocked ? 'high' : 'low',
+            `/admin/users/${userId}`,
+            details,
+            nextLocked ? 'warning' : 'success'
+          );
           return { ...u, isLocked: nextLocked };
         }
         return u;
@@ -1088,30 +1703,12 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     );
   };
 
-  const generateUserMagicLink = (userId: string): string => {
-    const u = systemUsers.find((user) => user.id === userId);
-    const token = `magic_${Date.now()}_${Math.random().toString(36).substring(2, 8)}`;
-    const emailParam = encodeURIComponent(u?.email || 'user@shule101.edu');
-    return `${window.location.origin}/admin?auth_token=${token}&email=${emailParam}&target=2fa_verify`;
-  };
-  const [currentUser, setCurrentUser] = useState<UserAccount | null>(() => {
-    const saved = localStorage.getItem(STORAGE_KEYS.AUTH_USER);
-    if (saved) {
-      try {
-        return JSON.parse(saved);
-      } catch (e) {
-        return null;
-      }
-    }
-    return null;
-  });
-
   const [activeRole, setActiveRoleState] = useState<'staff' | 'parent'>(() => {
     const savedUser = localStorage.getItem(STORAGE_KEYS.AUTH_USER);
     if (savedUser) {
       try {
         const parsed = JSON.parse(savedUser);
-        if (parsed?.role) return parsed.role;
+        if (parsed?.role) return parsed.role === 'parent' ? 'parent' : 'staff';
       } catch (e) {
         // ignore
       }
@@ -1126,11 +1723,14 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
       try {
         const parsed = JSON.parse(savedUser);
         if (parsed?.studentId) return parsed.studentId;
+        if (Array.isArray(parsed?.linkedStudentIds) && parsed.linkedStudentIds[0]) {
+          return parsed.linkedStudentIds[0];
+        }
       } catch (e) {
         // ignore
       }
     }
-    return localStorage.getItem(STORAGE_KEYS.PARENT_STUDENT) || 'std-1';
+    return '';
   });
 
   const [assignedClass, setAssignedClassState] = useState<string>(() => {
@@ -1151,25 +1751,36 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
   });
 
   const setAssignedClass = (className: string) => {
+    const isAdminActive = Boolean(adminSession && currentUser?.isAdmin);
+    const isPrincipalUser = currentUser?.role === 'staff' && currentUser?.staffDivision === 'principal';
+    if (!isAdminActive && !isPrincipalUser) {
+      logSecurityEvent({
+        eventType: 'AUTH_FAILURE_403',
+        severity: 'high',
+        actorEmail: currentUser?.email || 'unauthenticated',
+        ipAddress: 'client-session',
+        targetResource: `/staff/assigned-class/${className}`,
+        details: `Blocked unauthorized attempt by ${currentUser?.email || 'unknown'} to reassign class scope to ${className}.`,
+        status: 'blocked',
+      });
+      return;
+    }
     setAssignedClassState(className);
     localStorage.setItem('shule_101_assigned_class_v1', className);
-    if (currentUser && currentUser.role === 'staff') {
-      const updated = { ...currentUser, assignedClass: className };
-      setCurrentUser(updated);
-      localStorage.setItem(STORAGE_KEYS.AUTH_USER, JSON.stringify(updated));
-    }
   };
 
   const [selectedDate, setSelectedDate] = useState<string>('2026-09-10');
   const [selectedGrade, setSelectedGrade] = useState<string>('All');
 
-  // Core Data
+  // Core Data with non-destructive schoolId migration for legacy cached entries
   const [students, setStudents] = useState<Student[]>(() => {
     const saved = localStorage.getItem(STORAGE_KEYS.STUDENTS);
     if (saved) {
       try {
         const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed)) return parsed;
+        if (Array.isArray(parsed)) {
+          return parsed.map((s) => ({ ...s, schoolId: s.schoolId || 'sch-01' }));
+        }
       } catch (e) {}
     }
     return INITIAL_STUDENTS;
@@ -1180,7 +1791,17 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     if (saved) {
       try {
         const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed)) return parsed;
+        if (Array.isArray(parsed)) {
+          const normalized: StudentAcademicRecord[] = parsed.map((r) => ({
+            ...r,
+            schoolId: r.schoolId || 'sch-01',
+          }));
+          const existingStudentIds = new Set(normalized.map((r) => r.studentId));
+          const missingInitial = INITIAL_ACADEMIC_RECORDS.filter(
+            (rec) => !existingStudentIds.has(rec.studentId)
+          );
+          return [...normalized, ...missingInitial];
+        }
       } catch (e) {}
     }
     return INITIAL_ACADEMIC_RECORDS;
@@ -1191,7 +1812,9 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     if (saved) {
       try {
         const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed)) return parsed;
+        if (Array.isArray(parsed)) {
+          return parsed.map((a) => ({ ...a, schoolId: a.schoolId || 'sch-01' }));
+        }
       } catch (e) {}
     }
     return generateInitialAttendance();
@@ -1202,7 +1825,9 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     if (saved) {
       try {
         const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed)) return parsed;
+        if (Array.isArray(parsed)) {
+          return parsed.map((inv) => ({ ...inv, schoolId: inv.schoolId || 'sch-01' }));
+        }
       } catch (e) {}
     }
     return INITIAL_FEE_INVOICES;
@@ -1213,7 +1838,9 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     if (saved) {
       try {
         const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed)) return parsed;
+        if (Array.isArray(parsed)) {
+          return parsed.map((t) => ({ ...t, schoolId: t.schoolId || 'sch-01' }));
+        }
       } catch (e) {}
     }
     return INITIAL_MESSAGE_THREADS;
@@ -1224,7 +1851,9 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     if (saved) {
       try {
         const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed)) return parsed;
+        if (Array.isArray(parsed)) {
+          return parsed.map((m) => ({ ...m, schoolId: m.schoolId || 'sch-01' }));
+        }
       } catch (e) {}
     }
     return INITIAL_DIRECT_MESSAGES;
@@ -1235,7 +1864,9 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     if (saved) {
       try {
         const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed)) return parsed;
+        if (Array.isArray(parsed)) {
+          return parsed.map((a) => ({ ...a, schoolId: a.schoolId || 'sch-01' }));
+        }
       } catch (e) {}
     }
     return INITIAL_ANNOUNCEMENTS;
@@ -1283,7 +1914,27 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
   const [cloudflareLiveConnected, setCloudflareLiveConnected] = useState(false);
   const [cloudflareAutoSyncEnabled, setCloudflareAutoSyncEnabled] = useState(false);
 
+  // Verified Directorate Admin privilege check (requires active 2FA adminSession AND Firestore verified admin)
+  const isDirectorateAdmin = useMemo(() => {
+    return Boolean(
+      adminSession &&
+        currentUser?.isAdmin &&
+        new Date(adminSession.expiresAt).getTime() > Date.now() &&
+        (adminSession.adminLevel === 'super_admin' ||
+          adminSession.adminLevel === 'system_admin' ||
+          adminSession.adminLevel === 'department_admin')
+    );
+  }, [adminSession, currentUser]);
+
   const pullFromCloudflare = useCallback(async () => {
+    if (!isDirectorateAdmin) {
+      return {
+        success: false,
+        configured: false,
+        message: '403 Forbidden: Directorate Administrator clearance required to pull Cloudflare D1 records.',
+        error: '403 Forbidden',
+      };
+    }
     try {
       const [cfg, pullRes] = await Promise.all([
         getCloudflareConfig(),
@@ -1372,10 +2023,11 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
         error: err.message,
       };
     }
-  }, []);
+  }, [isDirectorateAdmin]);
 
-  // Hydrate state from Cloudflare D1 on initial mount if configured
+  // Hydrate state from Cloudflare D1 when an active Directorate Admin mounts/authenticates
   useEffect(() => {
+    if (!isDirectorateAdmin) return;
     let active = true;
     pullFromCloudflare().finally(() => {
       if (active) {
@@ -1385,10 +2037,11 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     return () => {
       active = false;
     };
-  }, [pullFromCloudflare]);
+  }, [pullFromCloudflare, isDirectorateAdmin]);
 
-  // Debounced auto-sync to Cloudflare D1 edge database when configured and autoSync is enabled
+  // Debounced auto-sync to Cloudflare D1 edge database ONLY for active Directorate Admins
   useEffect(() => {
+    if (!isDirectorateAdmin) return;
     if (!hasCompletedInitialPullRef.current) return;
     if (skipNextAutoPushRef.current) {
       skipNextAutoPushRef.current = false;
@@ -1410,6 +2063,7 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     }, 3000);
     return () => clearTimeout(timer);
   }, [
+    isDirectorateAdmin,
     students,
     attendance,
     invoices,
@@ -1436,54 +2090,348 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     return () => window.removeEventListener('storage', handleStorageChange);
   }, []);
 
+  // Authorized School IDs for current user (Directorate clearance evaluated above)
+
+  // Authorized School IDs for current user
+  const authorizedSchoolIds = useMemo<string[]>(() => {
+    if (!currentUser) return [];
+    if (isDirectorateAdmin) {
+      const allIds = new Set<string>(
+        (registeredSchools.length > 0 ? registeredSchools : REGISTERED_SCHOOLS).map((s) => s.id)
+      );
+      if (currentSchool?.id) allIds.add(currentSchool.id);
+      return Array.from(allIds);
+    }
+    const baseIds = new Set<string>();
+    if (Array.isArray(currentUser.authorizedSchoolIds)) {
+      currentUser.authorizedSchoolIds.forEach((id) => {
+        if (id) baseIds.add(id);
+      });
+    }
+    if (currentUser.schoolId) {
+      baseIds.add(currentUser.schoolId);
+    }
+    if (baseIds.size === 0 && currentSchool?.id) {
+      baseIds.add(currentSchool.id);
+    }
+    return Array.from(baseIds);
+  }, [currentUser, isDirectorateAdmin, registeredSchools, currentSchool]);
+
+  // Active Staff Division (Teacher is least-privilege default for staff; Admin preview allowed only for Directorate Admin)
+  const activeDivision: StaffDivision | null = useMemo(() => {
+    if (!currentUser || activeRole !== 'staff') return null;
+    if (isDirectorateAdmin) {
+      return currentUser.staffDivision || 'admin';
+    }
+    if (currentUser.staffDivision === 'principal' || currentUser.staffDivision === 'finance') {
+      return currentUser.staffDivision;
+    }
+    return 'teacher';
+  }, [activeRole, currentUser, isDirectorateAdmin]);
+
+  // Accessible students strictly scoped by role, division, school affiliation, class assignment & parent links
+  const accessibleStudents = useMemo<Student[]>(() => {
+    if (!currentUser) return [];
+    if (currentUser.accountStatus === 'revoked' || currentUser.isLocked) return [];
+
+    if (isDirectorateAdmin) {
+      if (activeRole === 'parent') {
+        const sid = selectedParentStudentId;
+        return sid ? students.filter((s) => s.id === sid) : [];
+      }
+      if (activeDivision === 'teacher') {
+        const targetClass = assignedClass || currentUser.assignedClass || 'Grade 10-A';
+        return students.filter(
+          (s) =>
+            (s.schoolId || 'sch-01') === currentSchool.id &&
+            `${s.grade}-${s.section}` === targetClass
+        );
+      }
+      return students.filter((s) => (s.schoolId || 'sch-01') === currentSchool.id);
+    }
+
+    if (activeRole === 'parent' || currentUser.role === 'parent') {
+      const cleanEmail = (currentUser.email || '').trim().toLowerCase();
+      const linkedSet = new Set<string>();
+      if (Array.isArray(currentUser.linkedStudentIds)) {
+        currentUser.linkedStudentIds.forEach((id) => id && linkedSet.add(id));
+      }
+      if (currentUser.studentId) {
+        linkedSet.add(currentUser.studentId);
+      }
+
+      return students.filter((s) => {
+        const sSchool = s.schoolId || 'sch-01';
+        if (!authorizedSchoolIds.includes(sSchool)) return false;
+
+        // If an explicit parent-student mapping exists for this student & guardian, enforce its status
+        const matchingMappings = parentStudentMappings.filter(
+          (m) =>
+            m.studentId === s.id &&
+            m.guardianEmail.toLowerCase() === cleanEmail &&
+            (m.schoolId || 'sch-01') === sSchool
+        );
+        if (matchingMappings.some((m) => m.portalAccessStatus === 'suspended')) {
+          return false;
+        }
+        if (matchingMappings.some((m) => m.portalAccessStatus === 'active')) {
+          return true;
+        }
+        if (linkedSet.has(s.id)) {
+          return true;
+        }
+        if (cleanEmail && s.guardian?.email?.toLowerCase() === cleanEmail) {
+          return true;
+        }
+        return false;
+      });
+    }
+
+    if (activeDivision === 'teacher') {
+      const targetClass = (currentUser.assignedClass || assignedClass || '').trim();
+      if (!targetClass) return [];
+      return students.filter(
+        (s) =>
+          authorizedSchoolIds.includes(s.schoolId || 'sch-01') &&
+          `${s.grade}-${s.section}`.toLowerCase() === targetClass.toLowerCase()
+      );
+    }
+
+    if (activeDivision === 'principal' || activeDivision === 'finance') {
+      return students.filter((s) => authorizedSchoolIds.includes(s.schoolId || 'sch-01'));
+    }
+
+    return [];
+  }, [
+    students,
+    currentUser,
+    isDirectorateAdmin,
+    activeRole,
+    activeDivision,
+    assignedClass,
+    authorizedSchoolIds,
+    parentStudentMappings,
+    selectedParentStudentId,
+    currentSchool,
+  ]);
+
+  const accessibleStudentIds = useMemo(
+    () => new Set(accessibleStudents.map((s) => s.id)),
+    [accessibleStudents]
+  );
+
+  const accessibleAcademicRecords = useMemo<StudentAcademicRecord[]>(() => {
+    if (!currentUser || accessibleStudents.length === 0) return [];
+    const storedByStudentId = new Map<string, StudentAcademicRecord>();
+    academicRecords.forEach((r) => {
+      if (
+        accessibleStudentIds.has(r.studentId) &&
+        (isDirectorateAdmin || authorizedSchoolIds.includes(r.schoolId || 'sch-01'))
+      ) {
+        storedByStudentId.set(r.studentId, r);
+      }
+    });
+    return accessibleStudents.map(
+      (student) => storedByStudentId.get(student.id) || buildBaselineAcademicRecord(student)
+    );
+  }, [academicRecords, accessibleStudents, accessibleStudentIds, currentUser, isDirectorateAdmin, authorizedSchoolIds]);
+
+  const accessibleAttendance = useMemo<DailyAttendanceEntry[]>(() => {
+    if (!currentUser || accessibleStudents.length === 0) return [];
+    return attendance.filter(
+      (a) =>
+        accessibleStudentIds.has(a.studentId) &&
+        (isDirectorateAdmin || authorizedSchoolIds.includes(a.schoolId || 'sch-01'))
+    );
+  }, [attendance, accessibleStudents.length, accessibleStudentIds, currentUser, isDirectorateAdmin, authorizedSchoolIds]);
+
+  // Teachers are strictly blocked from ALL financial information (fee_invoices)
+  const accessibleInvoices = useMemo<FeeInvoice[]>(() => {
+    if (!currentUser) return [];
+    if (activeRole === 'staff' && activeDivision === 'teacher' && !isDirectorateAdmin) {
+      return [];
+    }
+    return invoices.filter(
+      (inv) =>
+        accessibleStudentIds.has(inv.studentId) &&
+        (isDirectorateAdmin || authorizedSchoolIds.includes(inv.schoolId || 'sch-01'))
+    );
+  }, [invoices, currentUser, activeRole, activeDivision, isDirectorateAdmin, accessibleStudentIds, authorizedSchoolIds]);
+
+  const accessibleThreads = useMemo<MessageThread[]>(() => {
+    if (!currentUser) return [];
+    const hideFees = activeRole === 'staff' && activeDivision === 'teacher' && !isDirectorateAdmin;
+    return threads.filter(
+      (t) =>
+        accessibleStudentIds.has(t.studentId) &&
+        (!hideFees || t.category !== 'fees') &&
+        (isDirectorateAdmin || authorizedSchoolIds.includes(t.schoolId || 'sch-01'))
+    );
+  }, [threads, currentUser, activeRole, activeDivision, isDirectorateAdmin, accessibleStudentIds, authorizedSchoolIds]);
+
+  const accessibleThreadIds = useMemo(
+    () => new Set(accessibleThreads.map((t) => t.id)),
+    [accessibleThreads]
+  );
+
+  const accessibleMessages = useMemo<DirectMessage[]>(() => {
+    if (!currentUser) return [];
+    const hideFees = activeRole === 'staff' && activeDivision === 'teacher' && !isDirectorateAdmin;
+    return messages.filter(
+      (m) =>
+        accessibleStudentIds.has(m.studentId) &&
+        accessibleThreadIds.has(m.threadId) &&
+        (!hideFees || m.category !== 'fees') &&
+        (isDirectorateAdmin || authorizedSchoolIds.includes(m.schoolId || 'sch-01'))
+    );
+  }, [
+    messages,
+    currentUser,
+    activeRole,
+    activeDivision,
+    isDirectorateAdmin,
+    accessibleStudentIds,
+    accessibleThreadIds,
+    authorizedSchoolIds,
+  ]);
+
+  const accessibleAnnouncements = useMemo<SchoolAnnouncement[]>(() => {
+    if (!currentUser) return [];
+    const hideFinance = activeRole === 'staff' && activeDivision === 'teacher' && !isDirectorateAdmin;
+    const parentGrades = new Set(accessibleStudents.map((s) => s.grade));
+    return announcements.filter((a) => {
+      const aSchool = a.schoolId || 'sch-01';
+      if (isDirectorateAdmin) {
+        if (aSchool !== currentSchool.id) return false;
+      } else if (!authorizedSchoolIds.includes(aSchool)) {
+        return false;
+      }
+      if (hideFinance && a.tag.toLowerCase() === 'finance') {
+        return false;
+      }
+      if (activeRole === 'parent' && !isDirectorateAdmin) {
+        if (a.targetAudience !== 'All Parents & Students' && !parentGrades.has(a.targetAudience)) {
+          return false;
+        }
+      }
+      return true;
+    });
+  }, [
+    announcements,
+    currentUser,
+    activeRole,
+    activeDivision,
+    isDirectorateAdmin,
+    accessibleStudents,
+    currentSchool,
+    authorizedSchoolIds,
+  ]);
+
+  const accessibleParentStudentMappings = useMemo<ParentStudentMapping[]>(() => {
+    if (!currentUser) return [];
+    if (isDirectorateAdmin) return parentStudentMappings;
+    const cleanEmail = (currentUser.email || '').trim().toLowerCase();
+    if (activeRole === 'parent' || currentUser.role === 'parent') {
+      return parentStudentMappings.filter(
+        (m) =>
+          m.guardianEmail.toLowerCase() === cleanEmail &&
+          authorizedSchoolIds.includes(m.schoolId || 'sch-01')
+      );
+    }
+    if (activeDivision === 'principal' || activeDivision === 'finance') {
+      return parentStudentMappings.filter((m) => authorizedSchoolIds.includes(m.schoolId || 'sch-01'));
+    }
+    if (activeDivision === 'teacher') {
+      return parentStudentMappings.filter(
+        (m) =>
+          authorizedSchoolIds.includes(m.schoolId || 'sch-01') &&
+          accessibleStudentIds.has(m.studentId)
+      );
+    }
+    return [];
+  }, [
+    currentUser,
+    isDirectorateAdmin,
+    parentStudentMappings,
+    activeRole,
+    activeDivision,
+    authorizedSchoolIds,
+    accessibleStudentIds,
+  ]);
+
   const setActiveRole = (role: 'staff' | 'parent') => {
+    if (!isDirectorateAdmin) {
+      logSecurityEvent({
+        eventType: 'AUTH_FAILURE_403',
+        severity: 'high',
+        actorEmail: currentUser?.email || 'unauthenticated',
+        ipAddress: 'client-session',
+        targetResource: `/role/${role}`,
+        details: `Blocked unauthorized role switch attempt to ${role} by ${currentUser?.email || 'unknown'}.`,
+        status: 'blocked',
+      });
+      return;
+    }
     setActiveRoleState(role);
   };
 
   const setSelectedParentStudentId = (id: string) => {
+    if (!isDirectorateAdmin) {
+      if (activeRole !== 'parent' || !accessibleStudentIds.has(id)) {
+        logSecurityEvent({
+          eventType: 'AUTH_FAILURE_403',
+          severity: 'high',
+          actorEmail: currentUser?.email || 'unauthenticated',
+          ipAddress: 'client-session',
+          targetResource: `/parent-portal/students/${id}`,
+          details: `Blocked IDOR attempt by ${currentUser?.email || 'unknown'} to select unlinked student ID ${id}.`,
+          status: 'blocked',
+        });
+        return;
+      }
+    }
     setSelectedParentStudentIdState(id);
   };
 
-  // Helper: Attendance rate for a single student
+  // Helper: Attendance rate for a single authorized student
   const getStudentAttendanceRate = (studentId: string): number => {
-    const studentRecords = attendance.filter((a) => a.studentId === studentId);
+    if (!accessibleStudentIds.has(studentId)) return 0;
+    const studentRecords = accessibleAttendance.filter((a) => a.studentId === studentId);
     if (studentRecords.length === 0) return 100;
     const presentOrLate = studentRecords.filter((a) => a.status === 'present' || a.status === 'late' || a.status === 'excused').length;
     return Math.round((presentOrLate / studentRecords.length) * 100);
   };
 
-  // Helper: Academic record for a student
+  // Helper: Academic record for a single authorized student
   const getStudentAcademicRecord = (studentId: string): StudentAcademicRecord | undefined => {
-    return academicRecords.find((r) => r.studentId === studentId);
+    if (!accessibleStudentIds.has(studentId)) return undefined;
+    return accessibleAcademicRecords.find((r) => r.studentId === studentId);
   };
 
-  // Statistics calculation
+  // Scoped Statistics calculation (Teachers strictly see 0 for all financial KPIs)
   const stats = useMemo(() => {
-    const totalStudents = students.length;
+    const totalStudents = accessibleStudents.length;
 
-    // Today's attendance
-    const todayEntries = attendance.filter((a) => a.date === selectedDate);
+    const todayEntries = accessibleAttendance.filter((a) => a.date === selectedDate);
     const presentCount = todayEntries.filter((a) => a.status === 'present').length;
     const lateCount = todayEntries.filter((a) => a.status === 'late').length;
     const excusedCount = todayEntries.filter((a) => a.status === 'excused').length;
     const absentCount = todayEntries.filter((a) => a.status === 'absent').length;
 
     const attendedToday = presentCount + lateCount + excusedCount;
-    const todayAttendanceRate = todayEntries.length > 0 ? Math.round((attendedToday / todayEntries.length) * 100) : 95;
+    const todayAttendanceRate = todayEntries.length > 0 ? Math.round((attendedToday / todayEntries.length) * 100) : 0;
 
-    // Financial calculations
-    const totalFeesBilled = invoices.reduce((sum, inv) => sum + inv.totalAmount, 0);
-    const totalFeesCollected = invoices.reduce((sum, inv) => sum + inv.paidAmount, 0);
-    const totalFeesOutstanding = invoices.reduce((sum, inv) => sum + inv.balance, 0);
-    const collectionRate = totalFeesBilled > 0 ? Math.round((totalFeesCollected / totalFeesBilled) * 100) : 0;
+    const hideFees = activeRole === 'staff' && activeDivision === 'teacher' && !isDirectorateAdmin;
+    const totalFeesBilled = hideFees ? 0 : accessibleInvoices.reduce((sum, inv) => sum + inv.totalAmount, 0);
+    const totalFeesCollected = hideFees ? 0 : accessibleInvoices.reduce((sum, inv) => sum + inv.paidAmount, 0);
+    const totalFeesOutstanding = hideFees ? 0 : accessibleInvoices.reduce((sum, inv) => sum + inv.balance, 0);
+    const collectionRate = !hideFees && totalFeesBilled > 0 ? Math.round((totalFeesCollected / totalFeesBilled) * 100) : 0;
 
-    // Academic GPA average
-    const validGpas = academicRecords.map((r) => r.overallGpa).filter((gpa) => gpa > 0);
+    const validGpas = accessibleAcademicRecords.map((r) => r.overallGpa).filter((gpa) => gpa > 0);
     const schoolAverageGpa =
-      validGpas.length > 0 ? Number((validGpas.reduce((a, b) => a + b, 0) / validGpas.length).toFixed(2)) : 3.5;
+      validGpas.length > 0 ? Number((validGpas.reduce((a, b) => a + b, 0) / validGpas.length).toFixed(2)) : 0;
 
-    // Unread messages
-    const unreadStaffMessages = threads.reduce((acc, t) => acc + t.unreadCountForStaff, 0);
+    const unreadStaffMessages = accessibleThreads.reduce((acc, t) => acc + t.unreadCountForStaff, 0);
 
     return {
       totalStudents,
@@ -1498,39 +2446,37 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
       schoolAverageGpa,
       unreadStaffMessages,
     };
-  }, [students, attendance, invoices, academicRecords, threads, selectedDate]);
-
-  // Active Staff Division (Principal, Teacher, or Finance)
-  const activeDivision: StaffDivision | null = useMemo(() => {
-    if (activeRole !== 'staff') return null;
-    return currentUser?.staffDivision || 'principal';
-  }, [activeRole, currentUser]);
+  }, [
+    accessibleStudents,
+    accessibleAttendance,
+    accessibleInvoices,
+    accessibleAcademicRecords,
+    accessibleThreads,
+    selectedDate,
+    activeRole,
+    activeDivision,
+    isDirectorateAdmin,
+  ]);
 
   const setActiveDivision = (division: StaffDivision | null) => {
-    if (currentUser && currentUser.role === 'staff') {
+    if (!isDirectorateAdmin) {
+      logSecurityEvent({
+        eventType: 'AUTH_FAILURE_403',
+        severity: 'high',
+        actorEmail: currentUser?.email || 'unauthenticated',
+        ipAddress: 'client-session',
+        targetResource: `/division/${division || 'none'}`,
+        details: `Blocked unauthorized staff division escalation attempt to ${division || 'null'} by ${currentUser?.email || 'unknown'}.`,
+        status: 'blocked',
+      });
+      return;
+    }
+    if (currentUser) {
       const updated: UserAccount = { ...currentUser, staffDivision: division || undefined };
       setCurrentUser(updated);
       localStorage.setItem(STORAGE_KEYS.AUTH_USER, JSON.stringify(updated));
     }
   };
-
-  // Accessible students scoped by role and division:
-  // - Teacher: strictly limited to students in their assigned class (e.g. 'Grade 10-A')
-  // - Principal / Headmaster: executive view of all pupils across the school
-  // - Finance Department: all student records for institutional fee management
-  // - Parent: their specific enrolled child/pupil
-  const accessibleStudents = useMemo(() => {
-    if (activeRole === 'parent') {
-      const sid = selectedParentStudentId || currentUser?.studentId || 'std-1';
-      return students.filter((s) => s.id === sid);
-    }
-    if (activeRole === 'staff' && activeDivision === 'teacher') {
-      const targetClass = assignedClass || currentUser?.assignedClass || 'Grade 10-A';
-      return students.filter((s) => `${s.grade}-${s.section}` === targetClass);
-    }
-    // Principal and Finance: all pupils in the school
-    return students;
-  }, [students, activeRole, activeDivision, assignedClass, currentUser, selectedParentStudentId]);
 
   // Actions
   const addStudent = (
@@ -1539,6 +2485,26 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
       feeNotes?: string;
     }
   ): Student => {
+    const canEnroll =
+      isDirectorateAdmin ||
+      (activeRole === 'staff' && (activeDivision === 'principal' || activeDivision === 'finance'));
+    if (!canEnroll) {
+      logSecurityEvent({
+        eventType: 'AUTH_FAILURE_403',
+        severity: 'high',
+        actorEmail: currentUser?.email || 'unauthenticated',
+        ipAddress: 'client-session',
+        targetResource: '/students/create',
+        details: `Blocked unauthorized student enrollment attempt by ${currentUser?.email || 'unknown'} (${activeDivision || activeRole}).`,
+        status: 'blocked',
+      });
+      throw new Error('403 Forbidden: Only Finance Officers, Principals, or Directorate Administrators can enroll pupils.');
+    }
+
+    const targetSchoolId = isDirectorateAdmin
+      ? studentData.schoolId || currentSchool.id
+      : authorizedSchoolIds[0] || currentSchool.id;
+
     const nextNum = students.length + 1;
     const newId = `std-${Date.now()}`;
     const gradeShort = studentData.grade.replace('Grade ', '');
@@ -1551,6 +2517,7 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
 
     const newStudent: Student = {
       ...studentData,
+      schoolId: targetSchoolId,
       id: newId,
       admissionNo,
       rollNumber,
@@ -1568,6 +2535,7 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
 
     // Create default academic record for new student with assigned class teacher
     const defaultAcademic: StudentAcademicRecord = {
+      schoolId: targetSchoolId,
       studentId: newId,
       term: 'Term 2',
       academicYear: '2025/2026',
@@ -1624,6 +2592,7 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
 
     const newInvoice: FeeInvoice = {
       id: `inv-${Date.now()}`,
+      schoolId: targetSchoolId,
       invoiceNo: `INV-2025-0${900 + nextNum}`,
       studentId: newId,
       term: 'Term 2',
@@ -1647,6 +2616,7 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     // Create default message thread for parent communications
     const newThread: MessageThread = {
       id: `thread-${newId}`,
+      schoolId: targetSchoolId,
       studentId: newId,
       studentName: `${newStudent.firstName} ${newStudent.lastName}`,
       parentName: newStudent.guardian.name,
@@ -1661,7 +2631,7 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     };
     setThreads((prev) => [newThread, ...prev]);
 
-    // Register Parent-Student Mapping so parent can easily access the platform via their registered email
+    // Register Parent-Student Mapping scoped to targetSchoolId
     const cleanParentEmail = (newStudent.guardian.email || '').toLowerCase().trim();
     const accessCode = `SHULE-PRNT-${Math.floor(1000 + Math.random() * 9000)}`;
     const newMapping: ParentStudentMapping = {
@@ -1670,11 +2640,11 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
       studentName: `${newStudent.firstName} ${newStudent.lastName}`,
       admissionNumber: admissionNo,
       grade: `${newStudent.grade}-${newStudent.section}`,
-      schoolId: currentSchool?.id || 'sch-01',
+      schoolId: targetSchoolId,
       guardianName: newStudent.guardian.name,
       guardianEmail: cleanParentEmail,
       guardianPhone: newStudent.guardian.phone,
-      relationship: (newStudent.guardian.relation as any) || 'Mother',
+      relationship: (newStudent.guardian.relation as 'Mother' | 'Father' | 'Guardian' | 'Sponsor') || 'Mother',
       portalAccessStatus: 'active',
       accessCode,
       lastAccessed: 'Just registered',
@@ -1682,6 +2652,7 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     setParentStudentMappings((prev) => [newMapping, ...(Array.isArray(prev) ? prev : [])]);
 
     // Register Parent UserAccount in System IAM Directory for instant authentication
+    const matchedSchoolObj = registeredSchools.find((s) => s.id === targetSchoolId);
     const parentAccount: UserAccount = {
       id: `usr-parent-${newId}`,
       name: newStudent.guardian.name,
@@ -1689,8 +2660,11 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
       role: 'parent',
       title: `Parent / Guardian of ${newStudent.firstName} ${newStudent.lastName} (${newStudent.grade}-${newStudent.section})`,
       studentId: newId,
-      schoolId: currentSchool?.id || 'sch-01',
-      schoolName: currentSchool?.name || 'Shule 101 Academy',
+      linkedStudentIds: [newId],
+      schoolId: targetSchoolId,
+      authorizedSchoolIds: [targetSchoolId],
+      schoolName: matchedSchoolObj?.name || currentSchool?.name || 'Shule 101 Academy',
+      accountStatus: 'active',
       phone: newStudent.guardian.phone,
       lastLogin: 'Never (New Enrollee)',
       avatar: 'https://images.unsplash.com/photo-1544005313-94ddf0286df2?w=150&auto=format&fit=crop&q=80',
@@ -1705,31 +2679,13 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
       eventType: 'PARENT_PORTAL_CONFIG',
       severity: 'low',
       actorEmail: currentUser?.email || 'finance@shule101.edu',
-      ipAddress: '197.232.14.88',
+      ipAddress: 'client-session',
       targetResource: `/students/${newId}`,
       details: `Finance Department registered new student ${newStudent.firstName} ${newStudent.lastName} (${admissionNo}) in ${newStudent.grade}-${newStudent.section}. Automatically placed with class teacher ${assignedTeacher.name} (${assignedTeacher.email}). Registered guardian email ${cleanParentEmail} for portal access (Code: ${accessCode}).`,
       status: 'success',
     });
 
     return newStudent;
-  };
-
-  const updateStudent = (updatedStudent: Student) => {
-    setStudents((prev) => prev.map((s) => (s.id === updatedStudent.id ? updatedStudent : s)));
-    setThreads((prev) =>
-      prev.map((t) =>
-        t.studentId === updatedStudent.id
-          ? {
-              ...t,
-              studentName: `${updatedStudent.firstName} ${updatedStudent.lastName}`,
-              parentName: updatedStudent.guardian.name,
-              parentPhone: updatedStudent.guardian.phone,
-              parentEmail: updatedStudent.guardian.email,
-              grade: updatedStudent.grade,
-            }
-          : t
-      )
-    );
   };
 
   const markAttendance = (
@@ -1742,6 +2698,23 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     timeInCustom?: string,
     reportedBy?: string
   ) => {
+    const canMark =
+      isDirectorateAdmin ||
+      (activeRole === 'staff' && activeDivision === 'teacher');
+    const targetStudent = accessibleStudents.find((s) => s.id === studentId);
+    if (!canMark || !targetStudent) {
+      logSecurityEvent({
+        eventType: 'AUTH_FAILURE_403',
+        severity: 'high',
+        actorEmail: currentUser?.email || 'unauthenticated',
+        ipAddress: 'client-session',
+        targetResource: `/attendance/${studentId}`,
+        details: `Blocked unauthorized attendance mutation for ${studentId} by ${currentUser?.email || 'unknown'} (${activeDivision || activeRole}).`,
+        status: 'blocked',
+      });
+      return;
+    }
+
     setAttendance((prev) => {
       const existingIndex = prev.findIndex((entry) => entry.studentId === studentId && entry.date === date);
       const defaultTime = status === 'present' ? '07:55 AM' : status === 'late' ? '08:20 AM' : undefined;
@@ -1760,6 +2733,7 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
         const updated = [...prev];
         updated[existingIndex] = {
           ...existing,
+          schoolId: existing.schoolId || targetStudent.schoolId || 'sch-01',
           status,
           notes: notes !== undefined ? notes : existing.notes,
           whereabouts: whereabouts !== undefined ? whereabouts : existing.whereabouts || defaultWhereabouts,
@@ -1771,6 +2745,7 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
       } else {
         const newEntry: DailyAttendanceEntry = {
           id: `att-${studentId}-${date}`,
+          schoolId: targetStudent.schoolId || 'sch-01',
           studentId,
           date,
           status,
@@ -1792,12 +2767,30 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     emergencyNotes?: string,
     reportedBy?: string
   ) => {
+    const canMark =
+      isDirectorateAdmin ||
+      (activeRole === 'staff' && activeDivision === 'teacher');
+    const targetStudent = accessibleStudents.find((s) => s.id === studentId);
+    if (!canMark || !targetStudent) {
+      logSecurityEvent({
+        eventType: 'AUTH_FAILURE_403',
+        severity: 'high',
+        actorEmail: currentUser?.email || 'unauthenticated',
+        ipAddress: 'client-session',
+        targetResource: `/attendance/${studentId}/whereabouts`,
+        details: `Blocked unauthorized whereabouts update for ${studentId}.`,
+        status: 'blocked',
+      });
+      return;
+    }
+
     setAttendance((prev) => {
       const existingIndex = prev.findIndex((entry) => entry.studentId === studentId && entry.date === date);
       if (existingIndex >= 0) {
         const updated = [...prev];
         updated[existingIndex] = {
           ...updated[existingIndex],
+          schoolId: updated[existingIndex].schoolId || targetStudent.schoolId || 'sch-01',
           whereabouts,
           emergencyNotes: emergencyNotes !== undefined ? emergencyNotes : updated[existingIndex].emergencyNotes,
           reportedBy: reportedBy !== undefined ? reportedBy : updated[existingIndex].reportedBy,
@@ -1806,6 +2799,7 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
       } else {
         const newEntry: DailyAttendanceEntry = {
           id: `att-${studentId}-${date}`,
+          schoolId: targetStudent.schoolId || 'sch-01',
           studentId,
           date,
           status: 'absent',
@@ -1819,21 +2813,43 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
   };
 
   const markBulkAttendance = (studentIds: string[], date: string, status: AttendanceStatus) => {
+    const canMark =
+      isDirectorateAdmin ||
+      (activeRole === 'staff' && activeDivision === 'teacher');
+    if (!canMark) {
+      logSecurityEvent({
+        eventType: 'AUTH_FAILURE_403',
+        severity: 'high',
+        actorEmail: currentUser?.email || 'unauthenticated',
+        ipAddress: 'client-session',
+        targetResource: '/attendance/bulk',
+        details: 'Blocked unauthorized bulk attendance update.',
+        status: 'blocked',
+      });
+      return;
+    }
+
+    const allowedIds = studentIds.filter((id) => accessibleStudentIds.has(id));
+    if (allowedIds.length === 0) return;
+
     setAttendance((prev) => {
       const updated = [...prev];
-      studentIds.forEach((studentId) => {
+      allowedIds.forEach((studentId) => {
+        const stu = accessibleStudents.find((s) => s.id === studentId);
         const existingIndex = updated.findIndex((entry) => entry.studentId === studentId && entry.date === date);
         const timeIn = status === 'present' ? '07:55 AM' : status === 'late' ? '08:20 AM' : undefined;
 
         if (existingIndex >= 0) {
           updated[existingIndex] = {
             ...updated[existingIndex],
+            schoolId: updated[existingIndex].schoolId || stu?.schoolId || 'sch-01',
             status,
             timeIn,
           };
         } else {
           updated.push({
             id: `att-${studentId}-${date}`,
+            schoolId: stu?.schoolId || 'sch-01',
             studentId,
             date,
             status,
@@ -1851,8 +2867,31 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     scores: Partial<SubjectAssessment>,
     remarks?: string
   ) => {
+    const canEditGrades =
+      isDirectorateAdmin ||
+      (activeRole === 'staff' && (activeDivision === 'teacher' || activeDivision === 'principal'));
+    if (!canEditGrades || !accessibleStudentIds.has(studentId)) {
+      logSecurityEvent({
+        eventType: 'AUTH_FAILURE_403',
+        severity: 'high',
+        actorEmail: currentUser?.email || 'unauthenticated',
+        ipAddress: 'client-session',
+        targetResource: `/academics/${studentId}/${subjectId}`,
+        details: `Blocked unauthorized academic grade modification for ${studentId} by ${currentUser?.email || 'unknown'}.`,
+        status: 'blocked',
+      });
+      return;
+    }
+
     setAcademicRecords((prev) => {
-      return prev.map((record) => {
+      const hasExisting = prev.some((r) => r.studentId === studentId);
+      const sourceRecords = hasExisting
+        ? prev
+        : (() => {
+            const stu = accessibleStudents.find((s) => s.id === studentId);
+            return stu ? [...prev, buildBaselineAcademicRecord(stu)] : prev;
+          })();
+      return sourceRecords.map((record) => {
         if (record.studentId !== studentId) return record;
 
         const updatedSubjects = record.subjects.map((sub) => {
@@ -1925,12 +2964,6 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     });
   };
 
-  const updateConductRemarks = (studentId: string, conductRemarks: string, principalRemarks: string) => {
-    setAcademicRecords((prev) =>
-      prev.map((r) => (r.studentId === studentId ? { ...r, conductRemarks, principalRemarks } : r))
-    );
-  };
-
   const recordFeePayment = (
     invoiceId: string,
     amount: number,
@@ -1940,6 +2973,27 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     payerName?: string,
     paymentDate?: string
   ) => {
+    const isTeacherUser = activeRole === 'staff' && activeDivision === 'teacher' && !isDirectorateAdmin;
+    const allowedInv = accessibleInvoices.find((inv) => inv.id === invoiceId);
+    const canRecord =
+      !isTeacherUser &&
+      Boolean(allowedInv) &&
+      (isDirectorateAdmin ||
+        (activeRole === 'staff' && (activeDivision === 'finance' || activeDivision === 'principal')) ||
+        (activeRole === 'parent' && paymentMethod === 'Online Portal'));
+
+    if (!canRecord || !allowedInv) {
+      logSecurityEvent({
+        eventType: 'AUTH_FAILURE_403',
+        severity: 'high',
+        actorEmail: currentUser?.email || 'unauthenticated',
+        ipAddress: 'client-session',
+        targetResource: `/finance/invoices/${invoiceId}/payment`,
+        details: `Blocked unauthorized fee payment attempt on invoice ${invoiceId} by ${currentUser?.email || 'unknown'} (${activeDivision || activeRole}).`,
+        status: 'blocked',
+      });
+      return;
+    }
     let recordedReceiptNo = '';
     let targetStudentId = '';
     let targetStudentName = '';
@@ -2010,7 +3064,7 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
         eventType: 'FEE_PAYMENT_RECORDED',
         severity: 'low',
         actorEmail: currentUser?.email || adminSession?.adminEmail || 'finance@shule101.edu',
-        ipAddress: '197.232.14.88',
+        ipAddress: 'client-session',
         targetResource: `/finance/invoices/${invoiceId}`,
         details: `Finance Office recorded payment of KSh ${amount.toLocaleString()} for student ${targetStudentName}. Receipt #${recordedReceiptNo}. Verified remittance history automatically updated on Parents Portal.`,
         status: 'success',
@@ -2019,6 +3073,21 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
   };
 
   const editStudentFeeBalance = (invoiceId: string, newBalance: number, notes?: string) => {
+    const allowedInv = accessibleInvoices.find((inv) => inv.id === invoiceId);
+    const canEdit =
+      isDirectorateAdmin || (activeRole === 'staff' && activeDivision === 'finance');
+    if (!canEdit || !allowedInv) {
+      logSecurityEvent({
+        eventType: 'AUTH_FAILURE_403',
+        severity: 'high',
+        actorEmail: currentUser?.email || 'unauthenticated',
+        ipAddress: 'client-session',
+        targetResource: `/finance/invoices/${invoiceId}/balance`,
+        details: `Blocked unauthorized fee balance modification for invoice ${invoiceId}.`,
+        status: 'blocked',
+      });
+      return;
+    }
     setInvoices((prev) =>
       prev.map((inv) => {
         if (inv.id !== invoiceId) return inv;
@@ -2054,6 +3123,13 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
         };
       })
     );
+    syncAdminActionToFirestore(
+      'FEE_OVERRIDE_ADMIN',
+      'medium',
+      `/finance/invoices/${invoiceId}`,
+      `Admin/Finance adjusted fee balance for invoice ${invoiceId} to KSh ${Math.max(0, Number(newBalance)).toLocaleString()}.`,
+      'warning'
+    );
   };
 
   const updateFeeInvoiceDetails = (
@@ -2068,6 +3144,21 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
       notes?: string;
     }
   ) => {
+    const allowedInv = accessibleInvoices.find((inv) => inv.id === invoiceId);
+    const canEdit =
+      isDirectorateAdmin || (activeRole === 'staff' && activeDivision === 'finance');
+    if (!canEdit || !allowedInv) {
+      logSecurityEvent({
+        eventType: 'AUTH_FAILURE_403',
+        severity: 'high',
+        actorEmail: currentUser?.email || 'unauthenticated',
+        ipAddress: 'client-session',
+        targetResource: `/finance/invoices/${invoiceId}`,
+        details: `Blocked unauthorized fee invoice update for ${invoiceId}.`,
+        status: 'blocked',
+      });
+      return;
+    }
     setInvoices((prev) =>
       prev.map((inv) => {
         if (inv.id !== invoiceId) return inv;
@@ -2092,6 +3183,21 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     invoiceId: string,
     updatedInvoice: Partial<FeeInvoice>
   ) => {
+    const allowedInv = accessibleInvoices.find((inv) => inv.id === invoiceId);
+    const canEdit =
+      isDirectorateAdmin || (activeRole === 'staff' && activeDivision === 'finance');
+    if (!canEdit || !allowedInv) {
+      logSecurityEvent({
+        eventType: 'AUTH_FAILURE_403',
+        severity: 'high',
+        actorEmail: currentUser?.email || 'unauthenticated',
+        ipAddress: 'client-session',
+        targetResource: `/finance/invoices/${invoiceId}/statement`,
+        details: `Blocked unauthorized fee statement update for invoice ${invoiceId}.`,
+        status: 'blocked',
+      });
+      return;
+    }
     let targetStudentId = '';
     let targetStudentName = '';
 
@@ -2151,11 +3257,18 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
       eventType: 'FEE_OVERRIDE_ADMIN',
       severity: 'medium',
       actorEmail: currentUser?.email || adminSession?.adminEmail || 'finance@shule101.edu',
-      ipAddress: '197.232.14.88',
+      ipAddress: 'client-session',
       targetResource: `/finance/invoices/${invoiceId}`,
       details: `Finance Department modified and verified official fee statement ledger for invoice #${invoiceId}`,
       status: 'success',
     });
+    syncAdminActionToFirestore(
+      'FEE_OVERRIDE_ADMIN',
+      'medium',
+      `/finance/invoices/${invoiceId}`,
+      `Admin/Finance modified official fee statement ledger for invoice #${invoiceId}`,
+      'warning'
+    );
   };
 
   const sendDirectMessage = (
@@ -2165,17 +3278,52 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     overrideSender?: { role: 'school_admin' | 'teacher' | 'parent'; name: string },
     attachments?: string[]
   ) => {
-    const student = students.find((s) => s.id === studentId);
-    if (!student) return;
+    const student = accessibleStudents.find((s) => s.id === studentId);
+    if (!student) {
+      logSecurityEvent({
+        eventType: 'AUTH_FAILURE_403',
+        severity: 'high',
+        actorEmail: currentUser?.email || 'unauthenticated',
+        ipAddress: 'client-session',
+        targetResource: `/messages/${studentId}`,
+        details: `Blocked unauthorized message targeting unowned student ${studentId}.`,
+        status: 'blocked',
+      });
+      return;
+    }
+
+    const isTeacherUser = activeRole === 'staff' && activeDivision === 'teacher' && !isDirectorateAdmin;
+    if (isTeacherUser && category === 'fees') {
+      logSecurityEvent({
+        eventType: 'AUTH_FAILURE_403',
+        severity: 'high',
+        actorEmail: currentUser?.email || 'teacher',
+        ipAddress: 'client-session',
+        targetResource: `/messages/${studentId}/fees`,
+        details: 'Blocked Teacher attempt to access or send financial fee communications.',
+        status: 'blocked',
+      });
+      return;
+    }
 
     const threadId = `thread-${studentId}`;
-    const senderRole = overrideSender?.role || (activeRole === 'staff' ? 'school_admin' : 'parent');
+    const senderRole: 'school_admin' | 'teacher' | 'parent' =
+      activeRole === 'parent'
+        ? 'parent'
+        : isTeacherUser
+        ? 'teacher'
+        : overrideSender?.role || 'school_admin';
     const senderName =
-      overrideSender?.name ||
-      (activeRole === 'staff' ? 'Academic Administration & Guidance' : student.guardian.name);
+      activeRole === 'parent'
+        ? currentUser?.name || student.guardian.name
+        : overrideSender?.name ||
+          (isTeacherUser
+            ? `${currentUser?.name || 'Class Teacher'} (${student.grade}-${student.section})`
+            : 'Academic Administration & Guidance');
 
     const newMsg: DirectMessage = {
       id: `msg-${Date.now()}`,
+      schoolId: student.schoolId || 'sch-01',
       threadId,
       studentId,
       senderRole,
@@ -2199,6 +3347,7 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
           t.studentId === studentId
             ? {
                 ...t,
+                schoolId: t.schoolId || student.schoolId || 'sch-01',
                 lastMessage: content,
                 lastMessageTime: timeString,
                 unreadCountForStaff: senderRole === 'parent' ? t.unreadCountForStaff + 1 : t.unreadCountForStaff,
@@ -2210,6 +3359,7 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
       } else {
         const newThread: MessageThread = {
           id: threadId,
+          schoolId: student.schoolId || 'sch-01',
           studentId,
           studentName: `${student.firstName} ${student.lastName}`,
           parentName: student.guardian.name,
@@ -2228,6 +3378,7 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
   };
 
   const markThreadRead = (threadId: string, asRole: 'staff' | 'parent') => {
+    if (!accessibleThreadIds.has(threadId)) return;
     setThreads((prev) =>
       prev.map((t) =>
         t.id === threadId
@@ -2261,12 +3412,47 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     targetAudience: 'All Parents & Students' | 'Grade 9' | 'Grade 10' | 'Grade 11' | 'Grade 12',
     tag: string
   ) => {
+    if (activeRole !== 'staff' && !isDirectorateAdmin) {
+      logSecurityEvent({
+        eventType: 'AUTH_FAILURE_403',
+        severity: 'high',
+        actorEmail: currentUser?.email || 'unauthenticated',
+        ipAddress: 'client-session',
+        targetResource: '/announcements/create',
+        details: 'Blocked non-staff attempt to publish school circular.',
+        status: 'blocked',
+      });
+      return;
+    }
+    if (activeDivision === 'teacher' && !isDirectorateAdmin && tag.toLowerCase() === 'finance') {
+      logSecurityEvent({
+        eventType: 'AUTH_FAILURE_403',
+        severity: 'high',
+        actorEmail: currentUser?.email || 'teacher',
+        ipAddress: 'client-session',
+        targetResource: '/announcements/create',
+        details: 'Blocked Teacher attempt to publish a Finance announcement.',
+        status: 'blocked',
+      });
+      return;
+    }
+    const targetSchoolId = isDirectorateAdmin
+      ? currentSchool.id
+      : authorizedSchoolIds[0] || currentSchool.id;
     const newAnnouncement: SchoolAnnouncement = {
       id: `ann-${Date.now()}`,
+      schoolId: targetSchoolId,
       title,
       content,
-      author: 'School Administration Directorate',
-      authorRole: 'Head of Communications',
+      author: currentUser?.name || 'School Administration Directorate',
+      authorRole:
+        activeDivision === 'principal'
+          ? 'Principal'
+          : activeDivision === 'finance'
+          ? 'Finance Directorate'
+          : activeDivision === 'teacher'
+          ? `Class Teacher (${currentUser?.assignedClass || assignedClass})`
+          : 'Head of Communications',
       date: new Date().toISOString().split('T')[0],
       targetAudience,
       priority,
@@ -2280,8 +3466,49 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     studentId: string,
     type: 'attendance_alert' | 'fee_reminder' | 'performance_report'
   ) => {
-    const student = students.find((s) => s.id === studentId);
-    if (!student) return;
+    const student = accessibleStudents.find((s) => s.id === studentId);
+    if (!student || (activeRole !== 'staff' && !isDirectorateAdmin)) {
+      logSecurityEvent({
+        eventType: 'AUTH_FAILURE_403',
+        severity: 'high',
+        actorEmail: currentUser?.email || 'unauthenticated',
+        ipAddress: 'client-session',
+        targetResource: `/notices/${studentId}/${type}`,
+        details: `Blocked unauthorized automated notice (${type}) for student ${studentId}.`,
+        status: 'blocked',
+      });
+      return;
+    }
+
+    if (activeDivision === 'teacher' && !isDirectorateAdmin && type === 'fee_reminder') {
+      logSecurityEvent({
+        eventType: 'AUTH_FAILURE_403',
+        severity: 'high',
+        actorEmail: currentUser?.email || 'teacher',
+        ipAddress: 'client-session',
+        targetResource: `/notices/${studentId}/fee_reminder`,
+        details: 'Blocked Teacher attempt to trigger a fee reminder notice.',
+        status: 'blocked',
+      });
+      return;
+    }
+
+    if (
+      activeDivision === 'finance' &&
+      !isDirectorateAdmin &&
+      (type === 'attendance_alert' || type === 'performance_report')
+    ) {
+      logSecurityEvent({
+        eventType: 'AUTH_FAILURE_403',
+        severity: 'high',
+        actorEmail: currentUser?.email || 'finance',
+        ipAddress: 'client-session',
+        targetResource: `/notices/${studentId}/${type}`,
+        details: `Blocked Finance Officer attempt to trigger academic/attendance notice (${type}).`,
+        status: 'blocked',
+      });
+      return;
+    }
 
     let message = '';
     let category: MessageCategory = 'general';
@@ -2291,13 +3518,13 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
       message = `Dear ${student.guardian.name}, this is an automated attendance notification regarding ${student.firstName} ${student.lastName} (Roll: ${student.rollNumber}). Our records indicate an unexcused absence/tardiness for today (${selectedDate}). Please respond directly to this thread or contact the attendance office with medical or personal justification.`;
     } else if (type === 'fee_reminder') {
       category = 'fees';
-      const studentInvoice = invoices.find((inv) => inv.studentId === studentId);
+      const studentInvoice = accessibleInvoices.find((inv) => inv.studentId === studentId);
       const bal = studentInvoice ? `KSh ${studentInvoice.balance.toLocaleString()}` : 'outstanding fee amount';
       const due = studentInvoice ? studentInvoice.dueDate : 'upcoming deadline';
       message = `Dear ${student.guardian.name}, this is a friendly reminder from ${currentSchool?.name || 'the school'} regarding the pending fee balance of ${bal} for ${student.firstName} ${student.lastName} (Invoice: ${studentInvoice?.invoiceNo || 'Term 2'}). The payment due date is ${due}. Please remit payment via official school payment channels (M-Pesa / Bank) to the Finance & Bursar Department.`;
     } else if (type === 'performance_report') {
       category = 'academic';
-      const record = academicRecords.find((r) => r.studentId === studentId);
+      const record = accessibleAcademicRecords.find((r) => r.studentId === studentId);
       const gpa = record ? record.overallGpa.toFixed(2) : '3.8';
       message = `Dear ${student.guardian.name}, the Term 2 academic summary for ${student.firstName} is ready. Current cumulative GPA: ${gpa}. We invite you to view the detailed subject performance and teacher observations in the portal. Please reach out if you would like to schedule a conference with subject teachers.`;
     }
@@ -2308,15 +3535,29 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     });
   };
 
-  const login = (account: UserAccount, selectedSchool?: RegisteredSchool) => {
-    let updatedAccount = { ...account };
-    if (selectedSchool) {
-      updatedAccount.schoolId = selectedSchool.id;
-      updatedAccount.schoolName = selectedSchool.name;
-      setCurrentSchool(selectedSchool);
-    } else if (account.schoolId) {
-      const match = REGISTERED_SCHOOLS.find((s) => s.id === account.schoolId);
-      if (match) setCurrentSchool(match);
+  const login = useCallback((account: UserAccount, selectedSchool?: RegisteredSchool) => {
+    const isAdminAccount = Boolean(account.isAdmin && account.role === 'admin');
+    const authoritativeSchoolId =
+      !isAdminAccount && account.schoolId
+        ? account.schoolId
+        : selectedSchool?.id || account.schoolId || 'sch-01';
+    const matchedAuthSchool = REGISTERED_SCHOOLS.find((s) => s.id === authoritativeSchoolId);
+    const updatedAccount: UserAccount = {
+      ...account,
+      schoolId: authoritativeSchoolId,
+      authorizedSchoolIds:
+        account.authorizedSchoolIds?.length
+          ? account.authorizedSchoolIds
+          : [authoritativeSchoolId],
+      schoolName: matchedAuthSchool?.name || selectedSchool?.name || account.schoolName,
+    };
+
+    if (matchedAuthSchool) {
+      setCurrentSchoolState(matchedAuthSchool);
+      localStorage.setItem(STORAGE_KEYS.SCHOOL, JSON.stringify(matchedAuthSchool));
+    } else if (selectedSchool && isAdminAccount) {
+      setCurrentSchoolState(selectedSchool);
+      localStorage.setItem(STORAGE_KEYS.SCHOOL, JSON.stringify(selectedSchool));
     }
 
     if (account.assignedClass) {
@@ -2326,18 +3567,304 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
 
     setCurrentUser(updatedAccount);
     localStorage.setItem(STORAGE_KEYS.AUTH_USER, JSON.stringify(updatedAccount));
-    setActiveRoleState(account.role);
+    setActiveRoleState(account.role === 'parent' ? 'parent' : 'staff');
     if (account.studentId) {
       setSelectedParentStudentIdState(account.studentId);
+    } else if (account.linkedStudentIds?.length) {
+      setSelectedParentStudentIdState(account.linkedStudentIds[0]);
+    } else {
+      setSelectedParentStudentIdState('');
     }
-  };
+  }, []);
 
-  const logout = () => {
+  const logout = useCallback(() => {
     setCurrentUser(null);
+    setAdminSession(null);
     localStorage.removeItem(STORAGE_KEYS.AUTH_USER);
-  };
+    localStorage.removeItem(STORAGE_KEYS.ADMIN_SESSION);
+    void signOutFirebase().catch((err) => {
+      console.warn('Firebase sign-out warning:', err);
+    });
+  }, []);
+
+  const refreshEmailVerification = useCallback(async (): Promise<boolean> => {
+    const verified = await refreshFirebaseEmailVerification();
+    setCurrentUser((prev) => {
+      if (!prev) return prev;
+      const updated = { ...prev, emailVerified: verified };
+      localStorage.setItem(STORAGE_KEYS.AUTH_USER, JSON.stringify(updated));
+      return updated;
+    });
+    return verified;
+  }, []);
+
+  const [legalConsents, setLegalConsents] = useState<Record<string, LegalConsentRecord>>(() => {
+    const saved = localStorage.getItem(STORAGE_KEYS.LEGAL_CONSENTS);
+    if (saved) {
+      try {
+        const parsed = JSON.parse(saved);
+        if (parsed && typeof parsed === 'object') return parsed;
+      } catch {
+        // ignore parse errors
+      }
+    }
+    return {};
+  });
+
+  const getConsentKeyForUser = useCallback((user: Pick<UserAccount, 'id' | 'email'> | null): string | null => {
+    if (!user) return null;
+    const cleanEmail = (user.email || '').trim().toLowerCase();
+    return cleanEmail || user.id;
+  }, []);
+
+  const currentUserConsent: LegalConsentRecord | null = useMemo(() => {
+    if (!currentUser) return null;
+    const emailKey = (currentUser.email || '').trim().toLowerCase();
+    const record = (emailKey && legalConsents[emailKey]) || legalConsents[currentUser.id] || null;
+    if (
+      record &&
+      record.termsVersion === LEGAL_POLICY_VERSION &&
+      record.privacyVersion === LEGAL_POLICY_VERSION &&
+      record.agreedTerms &&
+      record.agreedPrivacy &&
+      record.agreedChildDataProcessing
+    ) {
+      return record;
+    }
+    return null;
+  }, [currentUser, legalConsents]);
+
+  const hasAcceptedCurrentLegalPolicies = Boolean(currentUserConsent);
+
+  const recordLegalConsentAcceptance = useCallback(
+    async (
+      channel: LegalAcceptanceChannel = 'portal_gate',
+      overrideUser?: UserAccount
+    ): Promise<LegalConsentRecord | null> => {
+      const targetUser = overrideUser || currentUser;
+      if (!targetUser) return null;
+
+      const cleanEmail = (targetUser.email || `${targetUser.id}@shule101.edu`).trim().toLowerCase();
+      const ua =
+        typeof navigator !== 'undefined' && navigator.userAgent
+          ? navigator.userAgent.slice(0, 300)
+          : 'Shule101WebClient';
+
+      const record: LegalConsentRecord = {
+        receiptId: `CON-${Date.now().toString(36).toUpperCase()}-${Math.random()
+          .toString(36)
+          .slice(2, 6)
+          .toUpperCase()}`,
+        uid: targetUser.id,
+        email: cleanEmail,
+        displayName: targetUser.name || cleanEmail.split('@')[0],
+        role: targetUser.role,
+        schoolId: targetUser.schoolId || currentSchool?.id || 'sch-01',
+        schoolName: targetUser.schoolName || currentSchool?.name || 'Shule 101 Academy',
+        termsVersion: LEGAL_POLICY_VERSION,
+        privacyVersion: LEGAL_POLICY_VERSION,
+        agreedTerms: true,
+        agreedPrivacy: true,
+        agreedChildDataProcessing: true,
+        acceptanceChannel: channel,
+        userAgent: ua,
+        acceptedAtIso: new Date().toISOString(),
+      };
+
+      // Persist in Firestore if Firebase-authenticated
+      if (
+        targetUser.authProvider === 'firebase_email' ||
+        targetUser.authProvider === 'firebase_google'
+      ) {
+        await recordFirebaseLegalConsent({
+          uid: targetUser.id,
+          email: cleanEmail,
+          role: targetUser.role,
+          schoolId: record.schoolId,
+          acceptanceChannel: channel,
+        });
+      }
+
+      setLegalConsents((prev) => {
+        const next = {
+          ...prev,
+          [cleanEmail]: record,
+          [targetUser.id]: record,
+        };
+        localStorage.setItem(STORAGE_KEYS.LEGAL_CONSENTS, JSON.stringify(next));
+        return next;
+      });
+
+      logSecurityEvent({
+        eventType: 'LEGAL_CONSENT_ACCEPTED',
+        severity: 'low',
+        actorEmail: cleanEmail,
+        ipAddress: 'client-session',
+        targetResource: `/legal/${LEGAL_POLICY_VERSION}`,
+        details: `User ${record.displayName} (${record.role}) accepted Terms & Conditions and Privacy Policy (${LEGAL_POLICY_VERSION}) via ${channel}. Receipt ID: ${record.receiptId}.`,
+        status: 'success',
+      });
+
+      return record;
+    },
+    [currentUser, currentSchool, logSecurityEvent]
+  );
+
+  // Synchronize Firebase Authentication session, real-time admin revocation watcher, & Firestore legal consent
+  useEffect(() => {
+    let unsubAdminStatus: (() => void) | null = null;
+
+    const unsubscribe = subscribeToFirebaseAuth((fbUser) => {
+      if (unsubAdminStatus) {
+        unsubAdminStatus();
+        unsubAdminStatus = null;
+      }
+
+      if (fbUser) {
+        unsubAdminStatus = subscribeToFirebaseAdminStatus(
+          fbUser,
+          ({ isActiveAdmin, adminLevel, departmentScope, reason }) => {
+            if (!isActiveAdmin) {
+              const priorSession = adminSessionRef.current;
+              localStorage.removeItem(STORAGE_KEYS.ADMIN_SESSION);
+              setAdminSession(null);
+              setCurrentUser((prev) => {
+                if (prev && (prev.isAdmin || prev.role === 'admin' || prev.staffDivision === 'admin')) {
+                  const downgraded: UserAccount = {
+                    ...prev,
+                    isAdmin: false,
+                    role: prev.role === 'parent' ? 'parent' : 'staff',
+                    staffDivision: prev.staffDivision === 'admin' ? 'teacher' : prev.staffDivision,
+                  };
+                  localStorage.setItem(STORAGE_KEYS.AUTH_USER, JSON.stringify(downgraded));
+                  return downgraded;
+                }
+                return prev;
+              });
+              if (priorSession) {
+                logSecurityEvent({
+                  eventType: 'ADMIN_SESSION_TERMINATED',
+                  severity: 'critical',
+                  actorEmail: priorSession.adminEmail || fbUser.email || fbUser.uid,
+                  ipAddress: 'client-session',
+                  targetResource: `/admins/${fbUser.uid}`,
+                  details:
+                    reason ||
+                    'Active administrator session immediately terminated following privilege revocation.',
+                  status: 'blocked',
+                });
+              }
+            } else if (adminLevel) {
+              const resolvedScope =
+                departmentScope || (adminLevel === 'department_admin' ? 'operations' : 'all');
+              const clearanceLabel: AdminSession['clearanceLevel'] =
+                adminLevel === 'super_admin'
+                  ? 'Super Administrator'
+                  : adminLevel === 'system_admin'
+                  ? 'System Administrator'
+                  : 'Department Administrator';
+              setAdminSession((prev) => {
+                if (!prev || prev.adminUid !== fbUser.uid) return prev;
+                if (
+                  prev.adminLevel === adminLevel &&
+                  prev.departmentScope === resolvedScope &&
+                  prev.clearanceLevel === clearanceLabel
+                ) {
+                  return prev;
+                }
+                const synced: AdminSession = {
+                  ...prev,
+                  adminLevel,
+                  departmentScope: resolvedScope,
+                  clearanceLevel: clearanceLabel,
+                };
+                localStorage.setItem(STORAGE_KEYS.ADMIN_SESSION, JSON.stringify(synced));
+                return synced;
+              });
+            }
+          }
+        );
+
+        loadFirebaseUserProfile(fbUser)
+          .then(async (account) => {
+            if (!account) return;
+            const matchedSchool = REGISTERED_SCHOOLS.find((s) => s.id === account.schoolId);
+            login(account, matchedSchool);
+
+            // Clear stale adminSession if signed-in Firebase user is not an admin or switched UID
+            setAdminSession((prevSession) => {
+              if (!account.isAdmin || (prevSession?.adminUid && prevSession.adminUid !== fbUser.uid)) {
+                localStorage.removeItem(STORAGE_KEYS.ADMIN_SESSION);
+                return null;
+              }
+              return prevSession;
+            });
+
+            try {
+              const fbConsent = await getFirebaseLegalConsent(
+                fbUser.uid,
+                account.name,
+                matchedSchool?.name || account.schoolName
+              );
+              if (
+                fbConsent &&
+                fbConsent.termsVersion === LEGAL_POLICY_VERSION &&
+                fbConsent.agreedTerms &&
+                fbConsent.agreedPrivacy &&
+                fbConsent.agreedChildDataProcessing
+              ) {
+                const key = getConsentKeyForUser(account);
+                setLegalConsents((prev) => {
+                  const next = {
+                    ...prev,
+                    ...(key ? { [key]: fbConsent } : {}),
+                    [fbUser.uid]: fbConsent,
+                  };
+                  localStorage.setItem(STORAGE_KEYS.LEGAL_CONSENTS, JSON.stringify(next));
+                  return next;
+                });
+              }
+            } catch (consentErr) {
+              console.warn('Could not fetch Firestore consent record:', consentErr);
+            }
+          })
+          .catch((err) => {
+            console.warn('Could not hydrate Firebase user profile:', err);
+          });
+      } else {
+        setAdminSession(null);
+        localStorage.removeItem(STORAGE_KEYS.ADMIN_SESSION);
+        setCurrentUser((prev) => {
+          if (prev && (prev.authProvider === 'firebase_email' || prev.authProvider === 'firebase_google')) {
+            localStorage.removeItem(STORAGE_KEYS.AUTH_USER);
+            return null;
+          }
+          return prev;
+        });
+      }
+    });
+    return () => {
+      if (unsubAdminStatus) {
+        unsubAdminStatus();
+        unsubAdminStatus = null;
+      }
+      unsubscribe();
+    };
+  }, [login, getConsentKeyForUser, logSecurityEvent]);
 
   const resetToDemoData = () => {
+    if (currentUser && !isDirectorateAdmin && (activeRole === 'parent' || activeDivision === 'teacher')) {
+      logSecurityEvent({
+        eventType: 'AUTH_FAILURE_403',
+        severity: 'high',
+        actorEmail: currentUser.email,
+        ipAddress: 'client-session',
+        targetResource: '/system/reset-demo',
+        details: `Blocked unauthorized demo data reset by ${currentUser.email}.`,
+        status: 'blocked',
+      });
+      return;
+    }
     localStorage.clear();
     setStudents(INITIAL_STUDENTS);
     setAcademicRecords(INITIAL_ACADEMIC_RECORDS);
@@ -2349,111 +3876,160 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     setSubscriptions(INITIAL_SUBSCRIPTIONS);
     setParentStudentMappings(INITIAL_PARENT_STUDENT_MAPPINGS);
     setActiveRoleState('staff');
-    setSelectedParentStudentIdState('std-1');
+    setSelectedParentStudentIdState('');
     setAssignedClassState('Grade 10-A');
     setCurrentUser(null);
     setAdminSession(null);
+    setLegalConsents({});
   };
 
+  const contextValue = useMemo<SchoolContextType>(
+    () => ({
+      currentUser,
+      login,
+      logout,
+      refreshEmailVerification,
+      currentUserConsent,
+      hasAcceptedCurrentLegalPolicies,
+      recordLegalConsentAcceptance,
+      adminSession,
+      verifyAdmin2FA,
+      logoutAdminSession,
+      auditLogs,
+      logSecurityEvent,
+      subscriptions,
+      updateSchoolSubscription,
+      renewSubscription,
+      parentStudentMappings,
+      addParentStudentMapping,
+      deleteParentStudentMapping,
+      bulkImportParentStudentMappings,
+      toggleParentPortalAccess,
+      generateParentAccessCode,
+      systemUsers,
+      addSystemUser,
+      updateSystemUser,
+      deleteSystemUser,
+      toggleUserLock,
+      isDirectorateAdmin,
+      authorizedSchoolIds,
+      activeDivision,
+      setActiveDivision,
+      assignedClass,
+      setAssignedClass,
+      accessibleStudents,
+      accessibleAcademicRecords,
+      accessibleAttendance,
+      accessibleInvoices,
+      accessibleThreads,
+      accessibleMessages,
+      accessibleAnnouncements,
+      accessibleParentStudentMappings,
+      editStudentFeeBalance,
+      updateFeeInvoiceDetails,
+      updateFullFeeStatement,
+      feeReceiptConfig,
+      updateFeeReceiptConfig,
+      addCustomReceiptField,
+      updateCustomReceiptField,
+      deleteCustomReceiptField,
+      addStandardFeeItem,
+      updateStandardFeeItem,
+      deleteStandardFeeItem,
+      resetReceiptConfigToDefault,
+      cbcReportCardConfig,
+      updateCBCReportCardConfig,
+      applyCBCPreset,
+      resetCBCReportCardConfig,
+      addCBCSubject,
+      updateCBCSubject,
+      deleteCBCSubject,
+      toggleCBCCompetency,
+      updateCBCCompetency,
+      toggleCBCValue,
+      updateCBCValue,
+      updateCBCPerformanceLevel,
+      registeredSchools,
+      addRegisteredSchool,
+      currentSchool,
+      setCurrentSchool,
+      emergencyBroadcast,
+      setEmergencyBroadcast,
+      activeRole,
+      setActiveRole,
+      selectedParentStudentId,
+      setSelectedParentStudentId,
+      selectedDate,
+      setSelectedDate,
+      selectedGrade,
+      setSelectedGrade,
+      students: accessibleStudents,
+      academicRecords: accessibleAcademicRecords,
+      attendance: accessibleAttendance,
+      invoices: accessibleInvoices,
+      threads: accessibleThreads,
+      messages: accessibleMessages,
+      announcements: accessibleAnnouncements,
+      stats,
+      addStudent,
+      markAttendance,
+      updateAttendanceWhereabouts,
+      markBulkAttendance,
+      updateAcademicGrade,
+      recordFeePayment,
+      sendDirectMessage,
+      markThreadRead,
+      createAnnouncement,
+      sendAutomatedNoticeToParent,
+      resetToDemoData,
+      getStudentAttendanceRate,
+      getStudentAcademicRecord,
+      pullFromCloudflare,
+    }),
+    [
+      currentUser,
+      login,
+      logout,
+      refreshEmailVerification,
+      currentUserConsent,
+      hasAcceptedCurrentLegalPolicies,
+      recordLegalConsentAcceptance,
+      adminSession,
+      verifyAdmin2FA,
+      logoutAdminSession,
+      auditLogs,
+      logSecurityEvent,
+      subscriptions,
+      parentStudentMappings,
+      systemUsers,
+      isDirectorateAdmin,
+      authorizedSchoolIds,
+      activeDivision,
+      assignedClass,
+      accessibleStudents,
+      accessibleAcademicRecords,
+      accessibleAttendance,
+      accessibleInvoices,
+      accessibleThreads,
+      accessibleMessages,
+      accessibleAnnouncements,
+      accessibleParentStudentMappings,
+      feeReceiptConfig,
+      cbcReportCardConfig,
+      registeredSchools,
+      currentSchool,
+      emergencyBroadcast,
+      activeRole,
+      selectedParentStudentId,
+      selectedDate,
+      selectedGrade,
+      stats,
+      pullFromCloudflare,
+    ]
+  );
+
   return (
-    <SchoolContext.Provider
-      value={{
-        currentUser,
-        login,
-        logout,
-        adminSession,
-        verifyAdmin2FA,
-        logoutAdminSession,
-        auditLogs,
-        logSecurityEvent,
-        clearAuditLogs,
-        subscriptions,
-        updateSchoolSubscription,
-        renewSubscription,
-        parentStudentMappings,
-        addParentStudentMapping,
-        updateParentStudentMapping,
-        deleteParentStudentMapping,
-        bulkImportParentStudentMappings,
-        toggleParentPortalAccess,
-        generateParentAccessCode,
-        systemUsers,
-        addSystemUser,
-        updateSystemUser,
-        deleteSystemUser,
-        toggleUserLock,
-        generateUserMagicLink,
-        activeDivision,
-        setActiveDivision,
-        assignedClass,
-        setAssignedClass,
-        accessibleStudents,
-        editStudentFeeBalance,
-        updateFeeInvoiceDetails,
-        updateFullFeeStatement,
-        feeReceiptConfig,
-        updateFeeReceiptConfig,
-        addCustomReceiptField,
-        updateCustomReceiptField,
-        deleteCustomReceiptField,
-        addStandardFeeItem,
-        updateStandardFeeItem,
-        deleteStandardFeeItem,
-        resetReceiptConfigToDefault,
-        cbcReportCardConfig,
-        updateCBCReportCardConfig,
-        applyCBCPreset,
-        resetCBCReportCardConfig,
-        addCBCSubject,
-        updateCBCSubject,
-        deleteCBCSubject,
-        toggleCBCCompetency,
-        updateCBCCompetency,
-        toggleCBCValue,
-        updateCBCValue,
-        updateCBCPerformanceLevel,
-        registeredSchools,
-        addRegisteredSchool,
-        updateRegisteredSchool,
-        currentSchool,
-        setCurrentSchool,
-        emergencyBroadcast,
-        setEmergencyBroadcast,
-        activeRole,
-        setActiveRole,
-        selectedParentStudentId,
-        setSelectedParentStudentId,
-        selectedDate,
-        setSelectedDate,
-        selectedGrade,
-        setSelectedGrade,
-        students,
-        academicRecords,
-        attendance,
-        invoices,
-        threads,
-        messages,
-        announcements,
-        stats,
-        addStudent,
-        updateStudent,
-        markAttendance,
-        updateAttendanceWhereabouts,
-        markBulkAttendance,
-        updateAcademicGrade,
-        updateConductRemarks,
-        recordFeePayment,
-        sendDirectMessage,
-        markThreadRead,
-        createAnnouncement,
-        sendAutomatedNoticeToParent,
-        resetToDemoData,
-        getStudentAttendanceRate,
-        getStudentAcademicRecord,
-        pullFromCloudflare,
-        cloudflareLiveConnected,
-      }}
-    >
+    <SchoolContext.Provider value={contextValue}>
       {children}
     </SchoolContext.Provider>
   );

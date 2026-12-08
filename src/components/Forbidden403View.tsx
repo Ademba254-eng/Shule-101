@@ -21,8 +21,6 @@ interface Forbidden403ViewProps {
   onGoHome?: () => void;
   onReturnHome?: () => void;
   attemptedPath?: string;
-  userEmail?: string;
-  userRole?: string;
 }
 
 export const Forbidden403View: React.FC<Forbidden403ViewProps> = ({
@@ -31,8 +29,6 @@ export const Forbidden403View: React.FC<Forbidden403ViewProps> = ({
   onGoHome,
   onReturnHome,
   attemptedPath = '/admin',
-  userEmail,
-  userRole,
 }) => {
   const { currentSchool, currentUser } = useSchool();
   const [copiedTicket, setCopiedTicket] = useState(false);
@@ -182,9 +178,9 @@ export const Forbidden403View: React.FC<Forbidden403ViewProps> = ({
             <div className="bg-amber-950/20 border border-amber-800/40 rounded-xl p-4 flex items-start space-x-3 text-amber-200 text-xs leading-relaxed">
               <AlertTriangle className="w-5 h-5 text-amber-400 flex-shrink-0 mt-0.5" />
               <div>
-                <p className="font-bold text-amber-300 mb-1">Administrative Security Protocol</p>
+                <p className="font-bold text-amber-300 mb-1">URL &amp; Two-Factor Administrative Protocol</p>
                 <p className="text-amber-200/90">
-                  To prevent unauthorized access to student records, national registry databases, financial bursar overrides, and staff credentials, access to this dedicated section is strictly safeguarded by mandatory <strong>Two-Step Authentication (TOTP / Email OTP Verification)</strong>.
+                  The Admin Portal is separated from the standard login page and is accessible only via its dedicated URL (<code className="font-mono text-amber-300">/admin</code> or <code className="font-mono text-amber-300">#admin</code>) by administrators explicitly added by the <strong>Super Administrator</strong>, followed by mandatory <strong>Two-Factor Authentication (2FA)</strong>.
                 </p>
               </div>
             </div>
@@ -213,13 +209,12 @@ export const Forbidden403View: React.FC<Forbidden403ViewProps> = ({
             </div>
           </div>
 
-          {/* Quick Demo Helper */}
+          {/* Directorate Security Guidance */}
           <div className="bg-slate-950 border-t border-slate-800/80 px-6 py-4 flex flex-col sm:flex-row items-start sm:items-center justify-between text-xs text-slate-400 gap-2">
             <div className="flex items-center space-x-2">
-              <span className="w-2 h-2 rounded-full bg-emerald-400"></span>
+              <span className="w-2 h-2 rounded-full bg-amber-400"></span>
               <span>
-                Demo Admin Credentials available: <strong className="text-slate-300">admin@shule101.gov</strong> or{' '}
-                <strong className="text-slate-300">sysadmin@shule101.edu</strong>
+                Only email-verified Firebase accounts registered in the Directorate Admin directory are permitted.
               </span>
             </div>
             <button
@@ -227,7 +222,7 @@ export const Forbidden403View: React.FC<Forbidden403ViewProps> = ({
               className="text-indigo-400 hover:text-indigo-300 underline font-semibold flex items-center space-x-1"
             >
               <RefreshCw className="w-3 h-3" />
-              <span>Launch 2FA Challenge</span>
+              <span>Verify Admin Credentials</span>
             </button>
           </div>
         </div>

@@ -5,52 +5,56 @@ import {
   Send,
   Search,
   Megaphone,
-  Filter,
-  CheckCheck,
-  Clock,
   User,
   Phone,
   Mail,
   Plus,
-  Tag,
-  AlertCircle,
   FileText,
-  Calendar,
-  Award,
-  CreditCard,
-  CalendarCheck,
   ArrowLeft,
   Paperclip,
 } from 'lucide-react';
-import { MessageCategory, MessageThread } from '../types';
+import { MessageCategory } from '../types';
 import { CompressedFileUpload } from './CompressedFileUpload';
 import { CompressedFileResult } from '../utils/fileCompression';
 
 export const MessagingView: React.FC = () => {
   const {
-    threads,
-    messages,
-    students,
-    invoices,
-    academicRecords,
-    attendance,
+    accessibleThreads: threads,
+    accessibleMessages: messages,
+    accessibleStudents: students,
+    accessibleInvoices: invoices,
+    accessibleAcademicRecords: academicRecords,
     selectedDate,
     activeRole,
+    activeDivision,
+    isDirectorateAdmin,
+    currentUser,
     sendDirectMessage,
     markThreadRead,
-    announcements,
+    accessibleAnnouncements: announcements,
     createAnnouncement,
   } = useSchool();
 
+  const isTeacherOnly = activeRole === 'staff' && activeDivision === 'teacher' && !isDirectorateAdmin;
+  const isFinanceOnly = activeRole === 'staff' && activeDivision === 'finance' && !isDirectorateAdmin;
+  const canBroadcastCircular = activeRole === 'staff' || isDirectorateAdmin;
+
   const [activeTab, setActiveTab] = useState<'direct' | 'circulars'>('direct');
-  const [selectedThreadId, setSelectedThreadId] = useState<string>(threads[0]?.id || 'thread-std-1');
+  const [selectedThreadId, setSelectedThreadId] = useState<string>(threads[0]?.id || '');
+  const [mobileShowChat, setMobileShowChat] = useState<boolean>(false);
   const [categoryFilter, setCategoryFilter] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState('');
 
   // Composer state
   const [messageText, setMessageText] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<MessageCategory>('general');
-  const [senderNameInput, setSenderNameInput] = useState('School Administration Desk');
+  const [senderNameInput, setSenderNameInput] = useState(
+    isTeacherOnly
+      ? currentUser?.name || 'Class Advisor'
+      : isFinanceOnly
+      ? 'Bursar & Finance Directorate'
+      : 'School Administration Desk'
+  );
   const [attachedFile, setAttachedFile] = useState<CompressedFileResult | null>(null);
   const [showAttachmentBox, setShowAttachmentBox] = useState(false);
 
@@ -60,14 +64,33 @@ export const MessagingView: React.FC = () => {
   const [annContent, setAnnContent] = useState('');
   const [annPriority, setAnnPriority] = useState<'normal' | 'important' | 'urgent'>('important');
   const [annAudience, setAnnAudience] = useState<'All Parents & Students' | 'Grade 9' | 'Grade 10' | 'Grade 11' | 'Grade 12'>('All Parents & Students');
-  const [annTag, setAnnTag] = useState('Academic');
+  const [circularStatusNotice, setCircularStatusNotice] = useState<string | null>(null);
+  const annTag = isFinanceOnly ? 'Finance' : 'Academic';
 
   const chatBottomRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (threads.length > 0 && !threads.some((t) => t.id === selectedThreadId)) {
+      setSelectedThreadId(threads[0].id);
+    } else if (threads.length === 0 && selectedThreadId) {
+      setSelectedThreadId('');
+    }
+  }, [threads, selectedThreadId]);
+
+  useEffect(() => {
+    if (isTeacherOnly && categoryFilter === 'fees') {
+      setCategoryFilter('all');
+    }
+    if (isTeacherOnly && selectedCategory === 'fees') {
+      setSelectedCategory('general');
+    }
+  }, [isTeacherOnly, categoryFilter, selectedCategory]);
 
   // Active Thread & Student
   const activeThread = threads.find((t) => t.id === selectedThreadId) || threads[0];
   const activeStudent = activeThread ? students.find((s) => s.id === activeThread.studentId) : undefined;
-  const activeStudentInvoice = activeStudent ? invoices.find((i) => i.studentId === activeStudent.id) : undefined;
+  const activeStudentInvoice =
+    !isTeacherOnly && activeStudent ? invoices.find((i) => i.studentId === activeStudent.id) : undefined;
   const activeStudentAcademic = activeStudent ? academicRecords.find((r) => r.studentId === activeStudent.id) : undefined;
 
   // Active Thread Messages
@@ -106,11 +129,15 @@ export const MessagingView: React.FC = () => {
       category: 'attendance' as MessageCategory,
       text: `Dear ${activeStudent?.guardian.name || 'Parent'}, our records show that ${activeStudent?.firstName || 'your student'} was marked absent during roll call on ${selectedDate}. Please let us know if this absence is due to illness or family reasons.`,
     },
-    {
-      label: 'Fee Payment Reminder',
-      category: 'fees' as MessageCategory,
-      text: `Dear ${activeStudent?.guardian.name || 'Parent'}, this is a reminder that the Term 2 fee balance of $${activeStudentInvoice?.balance || 0} for ${activeStudent?.firstName || 'your child'} is due on ${activeStudentInvoice?.dueDate || 'September 15, 2026'}. You may settle this online via the parent portal.`,
-    },
+    ...(isTeacherOnly
+      ? []
+      : [
+          {
+            label: 'Fee Payment Reminder',
+            category: 'fees' as MessageCategory,
+            text: `Dear ${activeStudent?.guardian.name || 'Parent'}, this is a reminder that the Term 2 fee balance of KSh ${(activeStudentInvoice?.balance || 0).toLocaleString()} for ${activeStudent?.firstName || 'your child'} is due on ${activeStudentInvoice?.dueDate || 'September 15, 2026'}. You may settle this online via the parent portal.`,
+          },
+        ]),
     {
       label: 'Academic Commendation',
       category: 'academic' as MessageCategory,
@@ -126,6 +153,7 @@ export const MessagingView: React.FC = () => {
   const handleSendMessage = (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     if (!messageText.trim() || !activeStudent) return;
+    if (isTeacherOnly && selectedCategory === 'fees') return;
 
     const attachments = attachedFile ? [attachedFile.dataUrl] : undefined;
 
@@ -150,13 +178,16 @@ export const MessagingView: React.FC = () => {
 
   const handleCreateAnnouncement = (e: React.FormEvent) => {
     e.preventDefault();
+    if (!canBroadcastCircular) return;
     if (!annTitle.trim() || !annContent.trim()) return;
+    const safeTag = isTeacherOnly && annTag === 'Finance' ? 'Academic' : annTag;
 
-    createAnnouncement(annTitle.trim(), annContent.trim(), annPriority, annAudience, annTag);
+    createAnnouncement(annTitle.trim(), annContent.trim(), annPriority, annAudience, safeTag);
     setIsNewAnnouncementOpen(false);
     setAnnTitle('');
     setAnnContent('');
-    alert('School Circular successfully published and dispatched to parents!');
+    setCircularStatusNotice('School Circular successfully published and dispatched to authorized parents!');
+    setTimeout(() => setCircularStatusNotice(null), 5000);
   };
 
   return (
@@ -206,7 +237,7 @@ export const MessagingView: React.FC = () => {
         /* Direct Split-Pane Chat Interface */
         <div className="bg-white rounded-2xl border border-slate-200 shadow-2xs overflow-hidden flex flex-col md:flex-row min-h-[620px]">
           {/* Left Panel: Conversations List */}
-          <div className="w-full md:w-80 lg:w-96 border-r border-slate-200 flex flex-col bg-slate-50/50">
+          <div className={`${mobileShowChat ? 'hidden md:flex' : 'flex'} w-full md:w-80 lg:w-96 border-r border-slate-200 flex-col bg-slate-50/50`}>
             {/* Search & Category Filter */}
             <div className="p-3.5 border-b border-slate-200 space-y-2.5 bg-white">
               <div className="relative">
@@ -222,7 +253,10 @@ export const MessagingView: React.FC = () => {
 
               {/* Filter Pills */}
               <div className="flex space-x-1 overflow-x-auto pb-1 scrollbar-none text-[11px]">
-                {['all', 'academic', 'attendance', 'fees', 'general'].map((cat) => (
+                {(isTeacherOnly
+                  ? ['all', 'academic', 'attendance', 'general']
+                  : ['all', 'academic', 'attendance', 'fees', 'general']
+                ).map((cat) => (
                   <button
                     key={cat}
                     onClick={() => setCategoryFilter(cat)}
@@ -252,7 +286,10 @@ export const MessagingView: React.FC = () => {
                   <div
                     key={thread.id}
                     id={`thread-item-${thread.id}`}
-                    onClick={() => setSelectedThreadId(thread.id)}
+                    onClick={() => {
+                      setSelectedThreadId(thread.id);
+                      setMobileShowChat(true);
+                    }}
                     className={`p-3.5 cursor-pointer transition-colors ${
                       isSelected
                         ? 'bg-white border-l-4 border-indigo-600 shadow-2xs'
@@ -312,10 +349,19 @@ export const MessagingView: React.FC = () => {
 
           {/* Right Panel: Active Chat Stream */}
           {activeThread && activeStudent ? (
-            <div className="flex-1 flex flex-col bg-white">
+            <div className={`${mobileShowChat ? 'flex' : 'hidden md:flex'} flex-1 flex-col bg-white`}>
               {/* Chat Header with Student Context Snapshot */}
               <div className="p-4 border-b border-slate-200 bg-white flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div className="flex items-center space-x-3">
+                  <button
+                    type="button"
+                    onClick={() => setMobileShowChat(false)}
+                    className="md:hidden inline-flex items-center space-x-1 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-semibold text-slate-700"
+                    title="Back to Conversations"
+                  >
+                    <ArrowLeft className="w-3.5 h-3.5" />
+                    <span>Back</span>
+                  </button>
                   <img
                     src={activeStudent.avatar}
                     alt={activeStudent.firstName}
@@ -348,15 +394,17 @@ export const MessagingView: React.FC = () => {
                   <span className="px-2.5 py-1 rounded-lg bg-indigo-50 text-indigo-700 font-semibold border border-indigo-100">
                     GPA: {activeStudentAcademic?.overallGpa.toFixed(2) || '3.80'}
                   </span>
-                  <span
-                    className={`px-2.5 py-1 rounded-lg font-semibold border ${
-                      (activeStudentInvoice?.balance || 0) > 0
-                        ? 'bg-amber-50 text-amber-700 border-amber-200'
-                        : 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                    }`}
-                  >
-                    Fee Bal: ${(activeStudentInvoice?.balance || 0).toLocaleString()}
-                  </span>
+                  {!isTeacherOnly && (
+                    <span
+                      className={`px-2.5 py-1 rounded-lg font-semibold border ${
+                        (activeStudentInvoice?.balance || 0) > 0
+                          ? 'bg-amber-50 text-amber-700 border-amber-200'
+                          : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                      }`}
+                    >
+                      Fee Bal: KSh {(activeStudentInvoice?.balance || 0).toLocaleString()}
+                    </span>
+                  )}
                 </div>
               </div>
 
@@ -464,7 +512,7 @@ export const MessagingView: React.FC = () => {
                       <option value="general">General Note</option>
                       <option value="academic">Academic Update</option>
                       <option value="attendance">Attendance Alert</option>
-                      <option value="fees">Fee Notice</option>
+                      {!isTeacherOnly && <option value="fees">Fee Notice</option>}
                       <option value="urgent">Urgent</option>
                     </select>
                   </div>
@@ -477,11 +525,21 @@ export const MessagingView: React.FC = () => {
                         onChange={(e) => setSenderNameInput(e.target.value)}
                         className="px-2 py-1 bg-slate-50 border border-slate-200 rounded-md font-medium text-slate-800 text-xs"
                       >
-                        <option value="School Administration Desk">School Administration</option>
-                        <option value="Dr. Gregory Vance (Math & Class Advisor)">Class Advisor</option>
-                        <option value="Attendance & Registrar Office">Attendance Office</option>
-                        <option value="Bursar & Finance Directorate">Finance Office</option>
-                        <option value="Margaret Hastings (Principal)">Principal's Office</option>
+                        {!isTeacherOnly && !isFinanceOnly && (
+                          <option value="School Administration Desk">School Administration</option>
+                        )}
+                        {(isDirectorateAdmin || isTeacherOnly) && (
+                          <option value={currentUser?.name || 'Class Advisor'}>Class Advisor</option>
+                        )}
+                        {(isDirectorateAdmin || isTeacherOnly || activeDivision === 'principal') && (
+                          <option value="Attendance & Registrar Office">Attendance Office</option>
+                        )}
+                        {!isTeacherOnly && (
+                          <option value="Bursar & Finance Directorate">Finance Office</option>
+                        )}
+                        {(isDirectorateAdmin || activeDivision === 'principal') && (
+                          <option value="Margaret Hastings (Principal)">Principal's Office</option>
+                        )}
                       </select>
                     </div>
                   )}
@@ -540,7 +598,7 @@ export const MessagingView: React.FC = () => {
               </form>
             </div>
           ) : (
-            <div className="flex-1 flex items-center justify-center p-12 text-center text-slate-400">
+            <div className={`${mobileShowChat ? 'flex' : 'hidden md:flex'} flex-1 items-center justify-center p-12 text-center text-slate-400`}>
               <p>Select a parent conversation from the left panel</p>
             </div>
           )}
@@ -556,15 +614,23 @@ export const MessagingView: React.FC = () => {
               </p>
             </div>
 
-            <button
-              id="publish-circular-btn"
-              onClick={() => setIsNewAnnouncementOpen(true)}
-              className="inline-flex items-center space-x-1.5 px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-semibold shadow-xs transition-colors"
-            >
-              <Plus className="w-4 h-4" />
-              <span>Broadcast New Circular</span>
-            </button>
+            {canBroadcastCircular && (
+              <button
+                id="publish-circular-btn"
+                onClick={() => setIsNewAnnouncementOpen(true)}
+                className="inline-flex items-center space-x-1.5 px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-semibold shadow-xs transition-colors"
+              >
+                <Plus className="w-4 h-4" />
+                <span>Broadcast New Circular</span>
+              </button>
+            )}
           </div>
+
+          {circularStatusNotice && (
+            <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl text-xs font-semibold text-emerald-800">
+              {circularStatusNotice}
+            </div>
+          )}
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             {announcements.map((ann) => (
@@ -662,7 +728,7 @@ export const MessagingView: React.FC = () => {
                       <label className="block font-semibold text-slate-700 mb-1">Target Audience</label>
                       <select
                         value={annAudience}
-                        onChange={(e) => setAnnAudience(e.target.value as any)}
+                        onChange={(e) => setAnnAudience(e.target.value as 'All Parents & Students' | 'Grade 9' | 'Grade 10' | 'Grade 11' | 'Grade 12')}
                         className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-slate-900 font-medium"
                       >
                         <option value="All Parents & Students">All Parents & Students</option>
@@ -677,7 +743,7 @@ export const MessagingView: React.FC = () => {
                       <label className="block font-semibold text-slate-700 mb-1">Priority</label>
                       <select
                         value={annPriority}
-                        onChange={(e) => setAnnPriority(e.target.value as any)}
+                        onChange={(e) => setAnnPriority(e.target.value as 'normal' | 'important' | 'urgent')}
                         className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-slate-900 font-medium"
                       >
                         <option value="normal">Normal</option>

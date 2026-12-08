@@ -1,9 +1,7 @@
 import React, { useState, useRef } from 'react';
 import {
   Upload,
-  FileCheck,
   FileText,
-  Image as ImageIcon,
   CheckCircle2,
   AlertCircle,
   Loader2,
@@ -11,7 +9,7 @@ import {
   Sparkles,
   ShieldCheck,
 } from 'lucide-react';
-import { compressUploadedFile, CompressedFileResult, MAX_STORAGE_LIMIT_BYTES, formatBytes } from '../utils/fileCompression';
+import { compressUploadedFile, CompressedFileResult, MAX_STORAGE_LIMIT_BYTES } from '../utils/fileCompression';
 
 interface CompressedFileUploadProps {
   onFileCompressed: (result: CompressedFileResult) => void;

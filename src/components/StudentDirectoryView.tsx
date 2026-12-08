@@ -6,17 +6,12 @@ import {
   Plus,
   LayoutGrid,
   List,
-  Award,
-  CalendarCheck,
   CreditCard,
   MessageSquare,
   FileText,
-  Phone,
-  Mail,
-  MoreVertical,
+  ArrowLeft,
 } from 'lucide-react';
-import { Student } from '../types';
-import { BookOpen, GraduationCap, ShieldCheck } from 'lucide-react';
+import { BookOpen, GraduationCap } from 'lucide-react';
 import { getTeacherForGradeAndSection } from '../utils/teacherAssignment';
 
 interface StudentDirectoryViewProps {
@@ -33,30 +28,29 @@ export const StudentDirectoryView: React.FC<StudentDirectoryViewProps> = ({
   onNavigateToMessaging,
 }) => {
   const {
-    students,
     accessibleStudents,
     activeDivision,
     assignedClass,
+    isDirectorateAdmin,
     currentSchool,
-    academicRecords,
-    invoices,
+    accessibleAcademicRecords,
+    getStudentAcademicRecord,
+    accessibleInvoices,
     selectedGrade,
     setSelectedGrade,
     getStudentAttendanceRate,
   } = useSchool();
 
-  const isTeacher = activeDivision === 'teacher';
+  const isTeacher = activeDivision === 'teacher' && !isDirectorateAdmin;
   const isPrincipal = activeDivision === 'principal';
   const isFinance = activeDivision === 'finance';
+  const canEnrollStudents = isDirectorateAdmin || isPrincipal || isFinance;
 
   const [searchQuery, setSearchQuery] = useState('');
   const [viewMode, setViewMode] = useState<'grid' | 'table'>('grid');
 
-  // Filter students: Teachers can ONLY see pupils from their assigned class
   const filteredStudents = useMemo(() => {
-    const studentPool = isTeacher ? accessibleStudents : students;
-
-    return studentPool.filter((s) => {
+    return accessibleStudents.filter((s) => {
       const matchesGrade = isTeacher || selectedGrade === 'All' || s.grade === selectedGrade;
       const fullName = `${s.firstName} ${s.lastName}`.toLowerCase();
       const matchesSearch =
@@ -67,7 +61,7 @@ export const StudentDirectoryView: React.FC<StudentDirectoryViewProps> = ({
 
       return matchesGrade && matchesSearch;
     });
-  }, [students, accessibleStudents, isTeacher, selectedGrade, searchQuery]);
+  }, [accessibleStudents, isTeacher, selectedGrade, searchQuery]);
 
   return (
     <div className="space-y-6">
@@ -83,14 +77,16 @@ export const StudentDirectoryView: React.FC<StudentDirectoryViewProps> = ({
           </p>
         </div>
 
-        <button
-          id="dir-enroll-student-btn"
-          onClick={onOpenAddStudent}
-          className="inline-flex items-center space-x-1.5 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-semibold shadow-xs transition-colors"
-        >
-          <Plus className="w-4 h-4" />
-          <span>Enroll New Student</span>
-        </button>
+        {canEnrollStudents && (
+          <button
+            id="dir-enroll-student-btn"
+            onClick={onOpenAddStudent}
+            className="inline-flex items-center space-x-1.5 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-semibold shadow-xs transition-colors"
+          >
+            <Plus className="w-4 h-4" />
+            <span>Enroll New Student</span>
+          </button>
+        )}
       </div>
 
       {/* Division Context Banner */}
@@ -106,7 +102,7 @@ export const StudentDirectoryView: React.FC<StudentDirectoryViewProps> = ({
                   Principal / Headmaster Pupil Directory
                 </span>
                 <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-purple-100 text-purple-900 border border-purple-300">
-                  All School Pupils ({students.length})
+                  All School Pupils ({accessibleStudents.length})
                 </span>
               </div>
               <p className="text-slate-600 text-xs mt-0.5">
@@ -162,7 +158,7 @@ export const StudentDirectoryView: React.FC<StudentDirectoryViewProps> = ({
             </div>
           </div>
           <span className="text-xs font-bold text-amber-800 bg-white px-2.5 py-1 rounded-lg border border-amber-200">
-            {students.length} Billing Profiles
+            {accessibleStudents.length} Billing Profiles
           </span>
         </div>
       )}
@@ -225,12 +221,32 @@ export const StudentDirectoryView: React.FC<StudentDirectoryViewProps> = ({
         </div>
       </div>
 
-      {viewMode === 'grid' ? (
+      {filteredStudents.length === 0 ? (
+        <div className="bg-white rounded-2xl border border-slate-200 p-10 text-center shadow-2xs">
+          <p className="text-sm font-bold text-slate-800">No pupils match your active filters</p>
+          <p className="text-xs text-slate-500 mt-1">
+            Try clearing your search query or switching back to all grades.
+          </p>
+          <button
+            type="button"
+            onClick={() => {
+              setSearchQuery('');
+              setSelectedGrade('All');
+            }}
+            className="mt-4 inline-flex items-center space-x-1.5 px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold text-xs transition-colors"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" />
+            <span>Reset Filters</span>
+          </button>
+        </div>
+      ) : viewMode === 'grid' ? (
         /* Grid Cards View */
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
           {filteredStudents.map((student) => {
-            const academic = academicRecords.find((r) => r.studentId === student.id);
-            const invoice = invoices.find((i) => i.studentId === student.id);
+            const academic =
+              accessibleAcademicRecords.find((r) => r.studentId === student.id) ||
+              getStudentAcademicRecord(student.id);
+            const invoice = isTeacher ? undefined : accessibleInvoices.find((i) => i.studentId === student.id);
             const attendanceRate = getStudentAttendanceRate(student.id);
             const gpa = academic?.overallGpa || 3.4;
             const teacher = student.assignedTeacher || getTeacherForGradeAndSection(student.grade, student.section);
@@ -290,17 +306,19 @@ export const StudentDirectoryView: React.FC<StudentDirectoryViewProps> = ({
                   </div>
 
                   {/* Mini Stats Row */}
-                  <div className="grid grid-cols-2 gap-2 mt-3 text-center text-xs">
+                  <div className={`grid ${isTeacher ? 'grid-cols-1' : 'grid-cols-2'} gap-2 mt-3 text-center text-xs`}>
                     <div className="p-2 rounded-lg bg-slate-50 border border-slate-100">
                       <span className="text-[10px] uppercase text-slate-400 block">Attendance</span>
                       <span className="font-bold text-slate-900">{attendanceRate}%</span>
                     </div>
-                    <div className="p-2 rounded-lg bg-slate-50 border border-slate-100">
-                      <span className="text-[10px] uppercase text-slate-400 block">Fee Balance</span>
-                      <span className={`font-bold ${(invoice?.balance || 0) > 0 ? 'text-amber-600' : 'text-emerald-600'}`}>
-                        KSh {(invoice?.balance || 0).toLocaleString()}
-                      </span>
-                    </div>
+                    {!isTeacher && (
+                      <div className="p-2 rounded-lg bg-slate-50 border border-slate-100">
+                        <span className="text-[10px] uppercase text-slate-400 block">Fee Balance</span>
+                        <span className={`font-bold ${(invoice?.balance || 0) > 0 ? 'text-amber-600' : 'text-emerald-600'}`}>
+                          KSh {(invoice?.balance || 0).toLocaleString()}
+                        </span>
+                      </div>
+                    )}
                   </div>
                 </div>
 
@@ -347,14 +365,16 @@ export const StudentDirectoryView: React.FC<StudentDirectoryViewProps> = ({
                   <th className="px-3 py-3.5">Primary Guardian</th>
                   <th className="px-3 py-3.5 text-center">GPA</th>
                   <th className="px-3 py-3.5 text-center">Attendance</th>
-                  <th className="px-3 py-3.5 text-right">Fee Balance</th>
+                  {!isTeacher && <th className="px-3 py-3.5 text-right">Fee Balance</th>}
                   <th className="px-4 py-3.5 text-right">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 bg-white">
                 {filteredStudents.map((student) => {
-                  const academic = academicRecords.find((r) => r.studentId === student.id);
-                  const invoice = invoices.find((i) => i.studentId === student.id);
+                  const academic =
+                    accessibleAcademicRecords.find((r) => r.studentId === student.id) ||
+                    getStudentAcademicRecord(student.id);
+                  const invoice = isTeacher ? undefined : accessibleInvoices.find((i) => i.studentId === student.id);
                   const rate = getStudentAttendanceRate(student.id);
                   const teacher = student.assignedTeacher || getTeacherForGradeAndSection(student.grade, student.section);
 
@@ -389,16 +409,29 @@ export const StudentDirectoryView: React.FC<StudentDirectoryViewProps> = ({
                       <td className="px-3 py-3 text-center font-bold text-slate-800">
                         {rate}%
                       </td>
-                      <td className="px-3 py-3 text-right font-mono font-bold text-slate-900">
-                        KSh {(invoice?.balance || 0).toLocaleString()}
-                      </td>
+                      {!isTeacher && (
+                        <td className="px-3 py-3 text-right font-mono font-bold text-slate-900">
+                          KSh {(invoice?.balance || 0).toLocaleString()}
+                        </td>
+                      )}
                       <td className="px-4 py-3 text-right">
-                        <button
-                          onClick={() => onOpenStudentDetail(student.id)}
-                          className="px-2.5 py-1 bg-slate-100 hover:bg-indigo-50 hover:text-indigo-700 rounded-lg font-semibold text-xs transition-colors"
-                        >
-                          View 360°
-                        </button>
+                        <div className="inline-flex items-center space-x-1.5">
+                          <button
+                            id={`table-report-card-btn-${student.id}`}
+                            onClick={() => onOpenReportCard(student.id)}
+                            className="inline-flex items-center space-x-1 px-2.5 py-1 bg-indigo-50 text-indigo-700 hover:bg-indigo-100 border border-indigo-200 rounded-lg font-semibold text-xs transition-colors"
+                            title="View Official Report Card"
+                          >
+                            <FileText className="w-3.5 h-3.5" />
+                            <span>Report Card</span>
+                          </button>
+                          <button
+                            onClick={() => onOpenStudentDetail(student.id)}
+                            className="px-2.5 py-1 bg-slate-100 hover:bg-indigo-50 hover:text-indigo-700 rounded-lg font-semibold text-xs transition-colors"
+                          >
+                            View 360°
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   );

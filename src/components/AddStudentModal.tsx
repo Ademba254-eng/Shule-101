@@ -1,7 +1,7 @@
 import React, { useState, useMemo } from 'react';
 import { useSchool } from '../context/SchoolContext';
 import { GradeLevel, Section } from '../types';
-import { ArrowLeft, BookOpen, ShieldCheck, Mail, Sparkles } from 'lucide-react';
+import { ArrowLeft, Mail, Sparkles } from 'lucide-react';
 import { getTeacherForGradeAndSection } from '../utils/teacherAssignment';
 import { CompressedFileUpload } from './CompressedFileUpload';
 
@@ -11,29 +11,50 @@ interface AddStudentModalProps {
 }
 
 export const AddStudentModal: React.FC<AddStudentModalProps> = ({ onClose, onSuccess }) => {
-  const { addStudent } = useSchool();
+  const { addStudent, activeRole, activeDivision, isDirectorateAdmin } = useSchool();
+  const canEnroll =
+    isDirectorateAdmin ||
+    (activeRole === 'staff' && (activeDivision === 'finance' || activeDivision === 'principal'));
 
   const [firstName, setFirstName] = useState('');
   const [lastName, setLastName] = useState('');
   const [grade, setGrade] = useState<GradeLevel>('Grade 10');
   const [section, setSection] = useState<Section>('A');
   const [gender, setGender] = useState<'Male' | 'Female' | 'Other'>('Male');
-  const [dob, setDob] = useState('2010-05-14');
-  const [bloodGroup, setBloodGroup] = useState('O+');
   const [guardianName, setGuardianName] = useState('');
   const [guardianRelation, setGuardianRelation] = useState<'Mother' | 'Father' | 'Guardian'>('Mother');
   const [guardianPhone, setGuardianPhone] = useState('+254 7');
   const [guardianEmail, setGuardianEmail] = useState('');
-  const [guardianAddress, setGuardianAddress] = useState('');
   const [customAvatar, setCustomAvatar] = useState<string | null>(null);
 
   const assignedTeacher = useMemo(() => {
     return getTeacherForGradeAndSection(grade, section);
   }, [grade, section]);
 
+  if (!canEnroll) {
+    return (
+      <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
+        <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl max-w-md w-full p-6 text-center space-y-4">
+          <h3 className="text-base font-bold text-slate-900">Access Denied (403)</h3>
+          <p className="text-xs text-slate-500">
+            Student enrollment is restricted to Finance, Principal, and Directorate Administrators.
+          </p>
+          <button
+            type="button"
+            onClick={onClose}
+            className="inline-flex items-center space-x-1.5 px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-semibold transition-colors"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" />
+            <span>Back</span>
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!firstName.trim() || !lastName.trim() || !guardianName.trim()) return;
+    if (!canEnroll || !firstName.trim() || !lastName.trim() || !guardianName.trim()) return;
 
     const email = guardianEmail.trim().toLowerCase() || `${firstName.toLowerCase()}.${lastName.toLowerCase()}parent@example.com`;
 
@@ -43,8 +64,8 @@ export const AddStudentModal: React.FC<AddStudentModalProps> = ({ onClose, onSuc
       grade,
       section,
       gender,
-      dob,
-      bloodGroup,
+      dob: '2010-05-14',
+      bloodGroup: 'O+',
       avatar:
         customAvatar ||
         (gender === 'Female'
@@ -55,7 +76,7 @@ export const AddStudentModal: React.FC<AddStudentModalProps> = ({ onClose, onSuc
         relation: guardianRelation,
         phone: guardianPhone.trim() || '+254 712 345 678',
         email,
-        address: guardianAddress.trim() || 'Nairobi Metropolitan Area',
+        address: 'Nairobi Metropolitan Area',
       },
     });
 
@@ -152,7 +173,7 @@ export const AddStudentModal: React.FC<AddStudentModalProps> = ({ onClose, onSuc
               <label className="block text-slate-600 font-medium mb-1">Gender</label>
               <select
                 value={gender}
-                onChange={(e) => setGender(e.target.value as any)}
+                onChange={(e) => setGender(e.target.value as 'Male' | 'Female' | 'Other')}
                 className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-slate-900 font-medium focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:bg-white"
               >
                 <option value="Male">Male</option>
@@ -225,7 +246,7 @@ export const AddStudentModal: React.FC<AddStudentModalProps> = ({ onClose, onSuc
                 <label className="block text-slate-600 font-medium mb-1">Relationship</label>
                 <select
                   value={guardianRelation}
-                  onChange={(e) => setGuardianRelation(e.target.value as any)}
+                  onChange={(e) => setGuardianRelation(e.target.value as 'Mother' | 'Father' | 'Guardian')}
                   className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-slate-900 font-medium focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:bg-white"
                 >
                   <option value="Mother">Mother</option>

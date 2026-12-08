@@ -5,16 +5,12 @@ import {
   CBCSchoolLevel,
   CBCGradingScaleMode,
   CBCSubjectItemConfig,
-  CBCCompetencyItem,
-  CBCValueItem,
-  CBCPerformanceLevelConfig,
 } from '../types';
 import { CBC_TEMPLATE_PRESETS } from '../data/mockCBCReportCardConfig';
 import {
   BookOpen,
   GraduationCap,
   Award,
-  Sliders,
   CheckCircle2,
   Plus,
   Trash2,
@@ -24,16 +20,10 @@ import {
   Sparkles,
   School,
   Layers,
-  FileCheck,
-  Tag,
   Check,
   Save,
-  HelpCircle,
   Eye,
-  Calendar,
   UserCheck,
-  ShieldCheck,
-  Printer,
   ChevronRight,
   ArrowLeft,
 } from 'lucide-react';
@@ -55,8 +45,6 @@ export const CBCReportCardCustomizerTab: React.FC = () => {
     updateCBCValue,
     updateCBCPerformanceLevel,
     students,
-    academicRecords,
-    currentSchool,
   } = useSchool();
 
   const [activeSubTab, setActiveSubTab] = useState<
@@ -71,7 +59,7 @@ export const CBCReportCardCustomizerTab: React.FC = () => {
   const [showAddSubjectModal, setShowAddSubjectModal] = useState(false);
   const [newSubName, setNewSubName] = useState('');
   const [newSubCode, setNewSubCode] = useState('');
-  const [newSubArea, setNewSubArea] = useState('STEM & Applied Sciences');
+  const newSubArea = 'STEM & Applied Sciences';
   const [newSubLevel, setNewSubLevel] = useState<CBCSchoolLevel>('senior_high');
   const [newSubPathway, setNewSubPathway] = useState<'STEM' | 'Arts & Sports Science' | 'Social Sciences' | 'Core'>('Core');
   const [newSubCredits, setNewSubCredits] = useState(4);

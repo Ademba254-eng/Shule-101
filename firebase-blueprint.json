@@ -1,0 +1,532 @@
+{
+  "entities": {
+    "UserPublicProfile": {
+      "title": "UserPublicProfile",
+      "description": "Non-PII school portal role, division, assigned class, and school affiliation for an authenticated Shule 101 user.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the user."
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Full display name of the staff member or parent/guardian."
+        },
+        "role": {
+          "type": "string",
+          "enum": ["staff", "parent"],
+          "description": "Portal role assigned at signup; client self-registration never permits admin."
+        },
+        "staffDivision": {
+          "type": "string",
+          "enum": ["teacher", "finance", "principal"],
+          "description": "Staff division when role is staff."
+        },
+        "assignedClass": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40,
+          "description": "Assigned class for teacher division."
+        },
+        "schoolId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Registered school identifier."
+        },
+        "schoolName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 140,
+          "description": "Registered school display name."
+        },
+        "studentId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Informational linked student reference (authoritative grants live in /parent_student_links)."
+        },
+        "avatar": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "Profile avatar URL."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-updated timestamp."
+        }
+      },
+      "required": ["uid", "displayName", "role", "schoolId", "schoolName", "createdAt", "updatedAt"]
+    },
+    "UserPrivateInfo": {
+      "title": "UserPrivateInfo",
+      "description": "Strictly isolated PII (email, phone, admission reference) readable only by the account owner or verified Master Admin.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the account owner."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 254,
+          "description": "Registered institutional or guardian email address."
+        },
+        "phone": {
+          "type": "string",
+          "maxLength": 32,
+          "description": "Optional guardian or staff phone number."
+        },
+        "admissionNo": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "Optional student admission number reference for parent linkage."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-updated timestamp."
+        }
+      },
+      "required": ["uid", "email", "createdAt", "updatedAt"]
+    },
+    "SchoolMembership": {
+      "title": "SchoolMembership",
+      "description": "Authoritative school affiliation, role, staff division, and assigned class grant managed only by Super/System Admin or same-school Principal.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "minLength": 3, "maxLength": 254 },
+        "schoolId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorizedSchoolIds": { "type": "array", "items": { "type": "string" } },
+        "role": { "type": "string", "enum": ["parent", "teacher", "finance", "principal"] },
+        "staffDivision": { "type": "string", "enum": ["teacher", "finance", "principal"] },
+        "assignedClass": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "status": { "type": "string", "enum": ["active", "revoked"] },
+        "grantedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "grantedAt": { "type": "string", "format": "date-time" },
+        "updatedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "schoolId", "role", "status", "grantedByUid", "grantedAt", "updatedAt"]
+    },
+    "ParentStudentLink": {
+      "title": "ParentStudentLink",
+      "description": "Authoritative verified mapping linking a parent UID to an enrolled pupil within a specific school (docId = <parentUid>_<studentId>).",
+      "type": "object",
+      "properties": {
+        "linkId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "parentUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "parentEmail": { "type": "string", "format": "email", "minLength": 3, "maxLength": 254 },
+        "studentId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "schoolId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "relationship": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "status": { "type": "string", "enum": ["active", "revoked"] },
+        "grantedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["linkId", "parentUid", "parentEmail", "studentId", "schoolId", "relationship", "status", "grantedByUid", "createdAt", "updatedAt"]
+    },
+    "SchoolRecord": {
+      "title": "SchoolRecord",
+      "description": "Registered institutional profile and subscription status.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "code": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "countyOrCity": { "type": "string", "maxLength": 80 },
+        "curriculum": { "type": "string", "maxLength": 80 },
+        "emailDomain": { "type": "string", "maxLength": 120 },
+        "status": { "type": "string", "enum": ["active", "suspended", "trial"] },
+        "subscriptionPlan": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "code", "status", "updatedAt"]
+    },
+    "StudentRecord": {
+      "title": "StudentRecord",
+      "description": "School-scoped pupil enrollment record isolated by schoolId, classSection, and verified parent link.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "schoolId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "admissionNo": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "firstName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "lastName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "grade": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "section": { "type": "string", "minLength": 1, "maxLength": 16 },
+        "classSection": { "type": "string", "minLength": 1, "maxLength": 49 },
+        "guardianName": { "type": "string", "maxLength": 120 },
+        "guardianPhone": { "type": "string", "maxLength": 32 },
+        "guardianEmail": { "type": "string", "maxLength": 254 },
+        "status": { "type": "string", "enum": ["active", "graduated", "transferred"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "schoolId", "admissionNo", "firstName", "lastName", "grade", "section", "classSection", "status", "createdAt", "updatedAt"]
+    },
+    "AttendanceRecord": {
+      "title": "AttendanceRecord",
+      "description": "Daily pupil attendance register entry isolated by schoolId, classSection, and parent ownership.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "schoolId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "classSection": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "date": { "type": "string", "minLength": 10, "maxLength": 10 },
+        "status": { "type": "string", "enum": ["present", "absent", "late", "excused"] },
+        "note": { "type": "string", "maxLength": 300 },
+        "whereabouts": { "type": "string", "maxLength": 200 },
+        "markedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "schoolId", "studentId", "classSection", "date", "status", "markedByUid", "updatedAt"]
+    },
+    "AcademicRecord": {
+      "title": "AcademicRecord",
+      "description": "Pupil academic term grades and remarks isolated by schoolId, classSection, and verified parent link.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "schoolId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "classSection": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "term": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "gpa": { "type": "number" },
+        "overallRank": { "type": "integer" },
+        "teacherRemarks": { "type": "string", "maxLength": 500 },
+        "subjectsJson": { "type": "string", "maxLength": 8000 },
+        "updatedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "schoolId", "studentId", "classSection", "term", "gpa", "updatedByUid", "updatedAt"]
+    },
+    "FeeInvoiceRecord": {
+      "title": "FeeInvoiceRecord",
+      "description": "Confidential financial invoice record strictly isolated to authorized school Finance/Principal staff and linked Parents (denied to Teachers).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "schoolId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "term": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "totalAmount": { "type": "number" },
+        "paidAmount": { "type": "number" },
+        "balance": { "type": "number" },
+        "dueDate": { "type": "string", "minLength": 4, "maxLength": 32 },
+        "status": { "type": "string", "enum": ["paid", "partial", "overdue", "pending"] },
+        "paymentsJson": { "type": "string", "maxLength": 16000 },
+        "updatedByUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "schoolId", "studentId", "term", "totalAmount", "paidAmount", "balance", "dueDate", "status", "createdAt", "updatedAt"]
+    },
+    "MessageThreadRecord": {
+      "title": "MessageThreadRecord",
+      "description": "Direct messaging thread scoped by schoolId, classSection, category, and linked parent ownership.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "schoolId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "classSection": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "subject": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "category": { "type": "string", "enum": ["academic", "attendance", "fees", "general"] },
+        "lastMessage": { "type": "string", "maxLength": 1000 },
+        "unreadCount": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "schoolId", "studentId", "classSection", "subject", "category", "createdAt", "updatedAt"]
+    },
+    "AnnouncementRecord": {
+      "title": "AnnouncementRecord",
+      "description": "School-scoped institutional announcement.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "schoolId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "body": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "targetAudience": { "type": "string", "enum": ["all", "staff", "parents"] },
+        "priority": { "type": "string", "enum": ["normal", "urgent"] },
+        "authorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "authorName": { "type": "string", "maxLength": 120 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "schoolId", "title", "body", "targetAudience", "authorUid", "updatedAt"]
+    },
+    "AdminTotpConfig": {
+      "title": "AdminTotpConfig",
+      "description": "Per-administrator RFC 6238 TOTP second-factor configuration and lockout counters stored privately per admin UID.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "secretBase32": { "type": "string", "minLength": 16, "maxLength": 64, "pattern": "^[A-Z2-7]+$" },
+        "enabled": { "type": "boolean" },
+        "failedAttempts": { "type": "integer" },
+        "lockedUntil": { "type": "string", "format": "date-time" },
+        "enrolledAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "secretBase32", "enabled", "failedAttempts", "enrolledAt", "updatedAt"]
+    },
+    "UserDirectoryEntry": {
+      "title": "UserDirectoryEntry",
+      "description": "Admin-searchable registry of Firebase-authenticated users used for promoting verified staff to Directorate Admin or revoking departing accounts.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "minLength": 3, "maxLength": 254 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "role": { "type": "string", "enum": ["staff", "parent", "admin"] },
+        "staffDivision": { "type": "string", "enum": ["teacher", "finance", "principal", "admin"] },
+        "schoolId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "schoolName": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "emailVerified": { "type": "boolean" },
+        "accountStatus": { "type": "string", "enum": ["active", "revoked"] },
+        "revokedAt": { "type": "string", "format": "date-time" },
+        "revokedByUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "revokedReason": { "type": "string", "maxLength": 200 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "displayName", "role", "schoolId", "schoolName", "emailVerified", "updatedAt"]
+    },
+    "UserConsentRecord": {
+      "title": "UserConsentRecord",
+      "description": "Immutable, server-timestamped record proving a user accepted the Terms and Conditions, Privacy Policy, and pupil/parent/teacher data processing terms.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "minLength": 3, "maxLength": 254 },
+        "role": { "type": "string", "enum": ["staff", "parent", "admin"] },
+        "schoolId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "termsVersion": { "type": "string", "maxLength": 32 },
+        "privacyVersion": { "type": "string", "maxLength": 32 },
+        "agreedTerms": { "type": "boolean" },
+        "agreedPrivacy": { "type": "boolean" },
+        "agreedChildDataProcessing": { "type": "boolean" },
+        "acceptanceChannel": { "type": "string", "enum": ["firebase_signup", "google_signin", "portal_gate", "signin_checkbox"] },
+        "userAgent": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "acceptedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid",
+        "email",
+        "role",
+        "schoolId",
+        "termsVersion",
+        "privacyVersion",
+        "agreedTerms",
+        "agreedPrivacy",
+        "agreedChildDataProcessing",
+        "acceptanceChannel",
+        "userAgent",
+        "acceptedAt"
+      ]
+    },
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Three-tier verified administrator registry record managed exclusively by the Super Administrator.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "minLength": 3, "maxLength": 254 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "adminLevel": { "type": "string", "enum": ["super_admin", "system_admin", "department_admin"] },
+        "departmentScope": { "type": "string", "enum": ["all", "finance", "academics", "operations", "it_security"] },
+        "grantedByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "grantedByEmail": { "type": "string", "format": "email", "minLength": 3, "maxLength": 254 },
+        "grantedAt": { "type": "string", "format": "date-time" },
+        "updatedByUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "displayName", "title", "adminLevel", "grantedByUid", "grantedByEmail", "grantedAt"]
+    },
+    "AdminSecurityConfig": {
+      "title": "AdminSecurityConfig",
+      "description": "PBKDF2-salted institutional recovery key configuration, brute-force lockout state, and Super Admin succession roster.",
+      "type": "object",
+      "properties": {
+        "recoveryKeyHash": { "type": "string", "minLength": 64, "maxLength": 64, "pattern": "^[a-f0-9]{64}$" },
+        "recoveryKeySalt": { "type": "string", "minLength": 32, "maxLength": 64, "pattern": "^[a-f0-9]+$" },
+        "kdfIterations": { "type": "integer" },
+        "keyHint": { "type": "string", "minLength": 1, "maxLength": 24 },
+        "rotatedByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "rotatedByEmail": { "type": "string", "format": "email", "minLength": 3, "maxLength": 254 },
+        "rotatedAt": { "type": "string", "format": "date-time" },
+        "failedAttempts": { "type": "integer" },
+        "lockedUntil": { "type": "string", "format": "date-time" },
+        "lastAttemptAt": { "type": "string", "format": "date-time" },
+        "lastAttemptByUid": { "type": "string", "maxLength": 128 },
+        "lastAttemptByEmail": { "type": "string", "maxLength": 254 },
+        "primarySuperAdminUid": { "type": "string", "maxLength": 128 },
+        "primarySuperAdminEmail": { "type": "string", "format": "email", "maxLength": 254 },
+        "designatedSuccessorUid": { "type": "string", "maxLength": 128 },
+        "designatedSuccessorEmail": { "type": "string", "format": "email", "maxLength": 254 },
+        "designatedSuccessorName": { "type": "string", "maxLength": 120 },
+        "successionKeyHash": { "type": "string", "maxLength": 64 },
+        "successionKeySalt": { "type": "string", "maxLength": 64 },
+        "successionKeyHint": { "type": "string", "maxLength": 24 },
+        "successionEnabled": { "type": "boolean" },
+        "claimedViaSuccession": { "type": "boolean" },
+        "updatedByUid": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      }
+    },
+    "AdminRevocationRecord": {
+      "title": "AdminRevocationRecord",
+      "description": "Server-timestamped immediate revocation marker used to invalidate pre-revocation sessions and credentials.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 254 },
+        "reason": { "type": "string", "maxLength": 200 },
+        "revokedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "revokedByEmail": { "type": "string", "format": "email", "maxLength": 254 },
+        "revokedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "reason", "revokedByUid", "revokedByEmail", "revokedAt"]
+    },
+    "AdminAuditLogRecord": {
+      "title": "AdminAuditLogRecord",
+      "description": "Immutable Firestore audit ledger capturing admin operations, role changes, syncs, and security rejections.",
+      "type": "object",
+      "properties": {
+        "logId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "eventType": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "severity": { "type": "string", "enum": ["low", "medium", "high", "critical"] },
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorEmail": { "type": "string", "format": "email", "minLength": 3, "maxLength": 254 },
+        "actorAdminLevel": { "type": "string", "enum": ["super_admin", "system_admin", "department_admin"] },
+        "targetResource": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "details": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "status": { "type": "string", "enum": ["success", "blocked", "warning"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "logId",
+        "eventType",
+        "severity",
+        "actorUid",
+        "actorEmail",
+        "targetResource",
+        "details",
+        "status",
+        "createdAt"
+      ]
+    },
+    "HealthTestDoc": {
+      "title": "HealthTestDoc",
+      "description": "Connectivity probe document for verifying Firestore client startup reachability.",
+      "type": "object",
+      "properties": {
+        "status": { "type": "string", "maxLength": 32 }
+      },
+      "required": ["status"]
+    }
+  },
+  "firestore": {
+    "/school_memberships/{userId}": {
+      "schema": { "$ref": "#/entities/SchoolMembership" },
+      "description": "Authoritative verified school membership, role, staff division, and assigned class grants."
+    },
+    "/parent_student_links/{linkId}": {
+      "schema": { "$ref": "#/entities/ParentStudentLink" },
+      "description": "Verified parent-to-pupil ownership grants keyed as <parentUid>_<studentId>."
+    },
+    "/schools/{schoolId}": {
+      "schema": { "$ref": "#/entities/SchoolRecord" },
+      "description": "Registered school tenants readable only by school members or Directorate Admins."
+    },
+    "/students/{studentId}": {
+      "schema": { "$ref": "#/entities/StudentRecord" },
+      "description": "School- and class-isolated pupil enrollment records."
+    },
+    "/attendance/{entryId}": {
+      "schema": { "$ref": "#/entities/AttendanceRecord" },
+      "description": "Daily pupil attendance records isolated by schoolId, classSection, and parent ownership."
+    },
+    "/academic_records/{recordId}": {
+      "schema": { "$ref": "#/entities/AcademicRecord" },
+      "description": "Academic term grades and remarks isolated by schoolId, classSection, and parent ownership."
+    },
+    "/fee_invoices/{invoiceId}": {
+      "schema": { "$ref": "#/entities/FeeInvoiceRecord" },
+      "description": "Financial fee invoices isolated to same-school Finance/Principal staff and linked Parents; Teachers explicitly blocked."
+    },
+    "/message_threads/{threadId}": {
+      "schema": { "$ref": "#/entities/MessageThreadRecord" },
+      "description": "Communication threads scoped by schoolId, classSection, fee-category exclusion for Teachers, and parent links."
+    },
+    "/announcements/{annId}": {
+      "schema": { "$ref": "#/entities/AnnouncementRecord" },
+      "description": "School-scoped announcements."
+    },
+    "/users/{userId}/public/{docId}": {
+      "schema": { "$ref": "#/entities/UserPublicProfile" },
+      "description": "Publicly scoped portal display profile document (`profile`) with strict anti-self-escalation rules."
+    },
+    "/users/{userId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/UserPrivateInfo" },
+      "description": "PII-isolated private account metadata (`info`) and per-admin TOTP 2FA configuration (`totp`), strictly isolated per owner."
+    },
+    "/users/{userId}/consent/{consentId}": {
+      "schema": { "$ref": "#/entities/UserConsentRecord" },
+      "description": "Immutable legal consent acceptance records (`2026_12_01`) for Terms & Conditions and Privacy Policy."
+    },
+    "/user_directory/{userId}": {
+      "schema": { "$ref": "#/entities/UserDirectoryEntry" },
+      "description": "Admin-readable directory of signed-up accounts preserving historical attribution across revocations."
+    },
+    "/admins/{userId}": {
+      "schema": { "$ref": "#/entities/AdminRecord" },
+      "description": "Three-tier administrator registry managed exclusively by the Super Administrator."
+    },
+    "/admin_revocations/{userId}": {
+      "schema": { "$ref": "#/entities/AdminRevocationRecord" },
+      "description": "Server-timestamped revocation markers invalidating pre-revocation sessions and credentials."
+    },
+    "/admin_security/{docId}": {
+      "schema": { "$ref": "#/entities/AdminSecurityConfig" },
+      "description": "PBKDF2 recovery config, brute-force lockout state, and Super Admin succession roster."
+    },
+    "/admin_audit_logs/{logId}": {
+      "schema": { "$ref": "#/entities/AdminAuditLogRecord" },
+      "description": "Immutable append-only Firestore audit trail for all administrative operations and security events."
+    },
+    "/test/{docId}": {
+      "schema": { "$ref": "#/entities/HealthTestDoc" },
+      "description": "Read-only connection verification probe (`connection`)."
+    }
+  }
+}

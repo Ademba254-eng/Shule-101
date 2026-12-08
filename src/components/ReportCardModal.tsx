@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { useSchool } from '../context/SchoolContext';
 import { Shule101Logo } from './Shule101Logo';
-import { Download, Printer, Send, CheckCircle2, FileDown, Loader2, ArrowLeft } from 'lucide-react';
+import { Download, Printer, Send, CheckCircle2, Loader2, ArrowLeft } from 'lucide-react';
 import { downloadReportCardPDF, generateAndDownloadStudentReportCard } from '../utils/pdfExport';
 
 interface ReportCardModalProps {
@@ -15,14 +15,48 @@ export const ReportCardModal: React.FC<ReportCardModalProps> = ({
   onClose,
   onSendToParent,
 }) => {
-  const { students, getStudentAcademicRecord, sendAutomatedNoticeToParent, activeRole, cbcReportCardConfig } = useSchool();
+  const {
+    accessibleStudents: students,
+    accessibleAcademicRecords,
+    getStudentAcademicRecord,
+    sendAutomatedNoticeToParent,
+    activeRole,
+    activeDivision,
+    isDirectorateAdmin,
+    cbcReportCardConfig,
+  } = useSchool();
   const [isDownloading, setIsDownloading] = useState(false);
   const [downloadSuccess, setDownloadSuccess] = useState(false);
+  const [notifySuccess, setNotifySuccess] = useState<string | null>(null);
 
   const student = students.find((s) => s.id === studentId);
-  const record = getStudentAcademicRecord(studentId);
+  const record =
+    accessibleAcademicRecords.find((r) => r.studentId === studentId) ||
+    getStudentAcademicRecord(studentId);
+  const canNotifyParent =
+    isDirectorateAdmin || (activeRole === 'staff' && activeDivision !== 'finance');
 
-  if (!student || !record) return null;
+  if (!student || !record) {
+    return (
+      <div className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
+        <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl max-w-md w-full p-6 text-center space-y-4">
+          <h3 className="text-base font-bold text-slate-900">Report Card Unavailable (403)</h3>
+          <p className="text-xs text-slate-500">
+            This academic transcript is outside your authorized student, class, or school scope.
+          </p>
+          <button
+            id="report-card-403-back-btn"
+            type="button"
+            onClick={onClose}
+            className="inline-flex items-center justify-center space-x-1.5 px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-semibold transition-colors"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" />
+            <span>Back</span>
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   const config = cbcReportCardConfig;
 
@@ -68,13 +102,15 @@ export const ReportCardModal: React.FC<ReportCardModalProps> = ({
   };
 
   const handleNotifyParent = () => {
+    if (!canNotifyParent) return;
     sendAutomatedNoticeToParent(studentId, 'performance_report');
-    alert(`Term 2 Academic Report notification sent to ${student.guardian.name}!`);
+    setNotifySuccess(`Term 2 Academic Report notification sent to ${student.guardian.name}!`);
+    setTimeout(() => setNotifySuccess(null), 4000);
     if (onSendToParent) onSendToParent();
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs overflow-y-auto">
+    <div className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs overflow-y-auto">
       <div className="relative w-full max-w-4xl bg-white rounded-2xl shadow-2xl border border-slate-200 overflow-hidden my-8 animate-in fade-in zoom-in-95">
         {/* Top Control Bar (Hidden when printing) */}
         <div className="print:hidden px-6 py-4 bg-slate-900 text-white flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-800">
@@ -141,8 +177,8 @@ export const ReportCardModal: React.FC<ReportCardModalProps> = ({
               <span>Print Document</span>
             </button>
 
-            {/* Send to Parent (if staff) */}
-            {activeRole !== 'parent' && (
+            {/* Send to Parent (authorized academic staff & admins only) */}
+            {canNotifyParent && (
               <button
                 id="send-report-to-parent-btn"
                 onClick={handleNotifyParent}
@@ -161,6 +197,12 @@ export const ReportCardModal: React.FC<ReportCardModalProps> = ({
             </button>
           </div>
         </div>
+
+        {notifySuccess && (
+          <div className="print:hidden px-6 py-2.5 bg-emerald-50 border-b border-emerald-200 text-emerald-800 text-xs font-semibold">
+            {notifySuccess}
+          </div>
+        )}
 
         {/* Printable Report Card Body */}
         <div className="p-8 sm:p-10 space-y-6 text-slate-900 bg-white" id="printable-report-card">
@@ -368,7 +410,7 @@ export const ReportCardModal: React.FC<ReportCardModalProps> = ({
                 Attendance Rate
               </span>
               <span className="text-2xl font-bold text-emerald-950 font-mono">
-                {record.attendancePercentage}% ({record.attendanceDaysPresent}/{record.attendanceTotalDays} Days)
+                {record.attendancePercentage}% ({record.attendanceDaysPresent ?? Math.round((record.attendancePercentage / 100) * 60)}/{record.attendanceTotalDays ?? 60} Days)
               </span>
             </div>
             <div className="p-4 rounded-xl bg-amber-50/80 border border-amber-100 text-center">
@@ -423,6 +465,48 @@ export const ReportCardModal: React.FC<ReportCardModalProps> = ({
                 School Seal • {config?.closingDate || '2026-09-10'}
               </span>
             </div>
+          </div>
+        </div>
+
+        {/* Bottom Action Bar (Hidden when printing) */}
+        <div className="print:hidden px-6 py-4 bg-slate-50 border-t border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <button
+            id="bottom-back-report-card-btn"
+            type="button"
+            onClick={onClose}
+            className="inline-flex items-center justify-center space-x-1.5 px-4 py-2 bg-white hover:bg-slate-100 text-slate-700 hover:text-slate-900 rounded-xl text-xs font-semibold border border-slate-300 shadow-2xs transition-colors"
+          >
+            <ArrowLeft className="w-4 h-4 text-slate-500" />
+            <span>Back</span>
+          </button>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={handlePrint}
+              className="px-3.5 py-2 bg-white hover:bg-slate-100 text-slate-700 rounded-xl text-xs font-semibold border border-slate-300 flex items-center space-x-1.5 transition-colors"
+            >
+              <Printer className="w-3.5 h-3.5 text-slate-500" />
+              <span>Print Transcript</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleDownloadPDF}
+              disabled={isDownloading}
+              className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold flex items-center space-x-1.5 shadow-xs transition-colors"
+            >
+              {isDownloading ? (
+                <>
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  <span>Preparing PDF...</span>
+                </>
+              ) : (
+                <>
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Download Report Card (PDF • &lt; 2MB)</span>
+                </>
+              )}
+            </button>
           </div>
         </div>
       </div>

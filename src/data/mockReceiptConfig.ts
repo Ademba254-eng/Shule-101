@@ -1,6 +1,6 @@
 import { FeeReceiptTemplateConfig, StandardFeeItemConfig, CustomReceiptField } from '../types';
 
-export const DEFAULT_RECEIPT_FIELDS: CustomReceiptField[] = [
+const DEFAULT_RECEIPT_FIELDS: CustomReceiptField[] = [
   {
     id: 'field-kra-pin',
     label: 'KRA Tax PIN',
@@ -59,7 +59,7 @@ export const DEFAULT_RECEIPT_FIELDS: CustomReceiptField[] = [
   },
 ];
 
-export const DEFAULT_STANDARD_FEE_ITEMS: StandardFeeItemConfig[] = [
+const DEFAULT_STANDARD_FEE_ITEMS: StandardFeeItemConfig[] = [
   {
     id: 'fee-item-1',
     description: 'Term 2 Tuition & Faculty Instruction',

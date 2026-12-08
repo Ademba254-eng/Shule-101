@@ -6,7 +6,7 @@ import {
   CBCSubjectItemConfig,
 } from '../types';
 
-export const DEFAULT_CBC_PERFORMANCE_LEVELS: CBCPerformanceLevelConfig[] = [
+const DEFAULT_CBC_PERFORMANCE_LEVELS: CBCPerformanceLevelConfig[] = [
   {
     code: 'EE',
     label: 'Exceeding Expectations',
@@ -45,7 +45,7 @@ export const DEFAULT_CBC_PERFORMANCE_LEVELS: CBCPerformanceLevelConfig[] = [
   },
 ];
 
-export const DEFAULT_CBC_COMPETENCIES: CBCCompetencyItem[] = [
+const DEFAULT_CBC_COMPETENCIES: CBCCompetencyItem[] = [
   {
     id: 'comp-1',
     name: 'Communication & Collaboration',
@@ -104,7 +104,7 @@ export const DEFAULT_CBC_COMPETENCIES: CBCCompetencyItem[] = [
   },
 ];
 
-export const DEFAULT_CBC_VALUES: CBCValueItem[] = [
+const DEFAULT_CBC_VALUES: CBCValueItem[] = [
   {
     id: 'val-1',
     name: 'Integrity & Honesty',

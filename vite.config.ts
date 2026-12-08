@@ -78,8 +78,9 @@ export default defineConfig(() => {
         output: {
           manualChunks: {
             'react-vendor': ['react', 'react-dom'],
-            'pdf-vendor': ['jspdf', 'pdf-lib', 'html2canvas', 'html-to-image'],
-            'ui-vendor': ['lucide-react', 'motion'],
+            'firebase-vendor': ['firebase/app', 'firebase/auth', 'firebase/firestore'],
+            'pdf-vendor': ['jspdf', 'pdf-lib', 'html-to-image'],
+            'ui-vendor': ['lucide-react'],
           },
         },
       },

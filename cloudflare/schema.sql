@@ -159,7 +159,45 @@ CREATE TABLE IF NOT EXISTS security_audit_logs (
 CREATE INDEX IF NOT EXISTS idx_audit_logs_timestamp ON security_audit_logs(timestamp);
 CREATE INDEX IF NOT EXISTS idx_audit_logs_event ON security_audit_logs(event_type);
 
--- 8. CLOUDFLARE SYNC METADATA & REPLICATION STATE
+-- 8. VERIFIED PARENT-STUDENT OWNERSHIP LINKS TABLE
+CREATE TABLE IF NOT EXISTS parent_student_links (
+  id TEXT PRIMARY KEY,
+  school_id TEXT NOT NULL,
+  student_id TEXT NOT NULL,
+  parent_uid TEXT,
+  parent_email TEXT NOT NULL,
+  relationship TEXT NOT NULL DEFAULT 'Guardian',
+  portal_access_status TEXT NOT NULL DEFAULT 'active' CHECK(portal_access_status IN ('active', 'pending_invitation', 'suspended', 'revoked')),
+  access_code TEXT,
+  created_at TEXT DEFAULT (datetime('now')),
+  updated_at TEXT DEFAULT (datetime('now')),
+  UNIQUE(parent_email, student_id),
+  FOREIGN KEY (school_id) REFERENCES schools(id) ON DELETE CASCADE,
+  FOREIGN KEY (student_id) REFERENCES students(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_parent_links_uid ON parent_student_links(parent_uid);
+CREATE INDEX IF NOT EXISTS idx_parent_links_email ON parent_student_links(parent_email);
+CREATE INDEX IF NOT EXISTS idx_parent_links_student ON parent_student_links(student_id);
+CREATE INDEX IF NOT EXISTS idx_parent_links_school ON parent_student_links(school_id);
+
+-- 9. AUTHORITATIVE USER ACCESS GRANTS TABLE (SCHOOL, DIVISION, CLASS ISOLATION)
+CREATE TABLE IF NOT EXISTS user_access_grants (
+  uid TEXT PRIMARY KEY,
+  email TEXT NOT NULL,
+  school_id TEXT NOT NULL,
+  authorized_school_ids_json TEXT,
+  role TEXT NOT NULL CHECK(role IN ('parent', 'teacher', 'finance', 'principal')),
+  staff_division TEXT,
+  assigned_class TEXT,
+  account_status TEXT NOT NULL DEFAULT 'active' CHECK(account_status IN ('active', 'revoked')),
+  updated_at TEXT DEFAULT (datetime('now'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_access_grants_email ON user_access_grants(email);
+CREATE INDEX IF NOT EXISTS idx_access_grants_school ON user_access_grants(school_id);
+
+-- 10. CLOUDFLARE SYNC METADATA & REPLICATION STATE
 CREATE TABLE IF NOT EXISTS cloudflare_sync_meta (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL,
@@ -168,7 +206,7 @@ CREATE TABLE IF NOT EXISTS cloudflare_sync_meta (
 
 -- Initial sync metadata marker
 INSERT OR REPLACE INTO cloudflare_sync_meta (key, value, updated_at) 
-VALUES ('schema_version', '1.0.0', datetime('now'));
+VALUES ('schema_version', '1.1.0', datetime('now'));
 
 INSERT OR REPLACE INTO cloudflare_sync_meta (key, value, updated_at) 
 VALUES ('system_name', 'Shule 101 Cloudflare D1 Edge Database', datetime('now'));

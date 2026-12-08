@@ -5,34 +5,20 @@ import {
   Plus,
   Trash2,
   Edit3,
-  Check,
-  Save,
   RotateCcw,
   Download,
   Sparkles,
-  QrCode,
-  CreditCard,
   ShieldCheck,
   Smartphone,
   Landmark,
   FileText,
-  Palette,
   Eye,
   CheckCircle2,
-  AlertCircle,
-  HelpCircle,
   Tag,
-  Hash,
   ArrowLeft,
 } from 'lucide-react';
 import { useSchool } from '../context/SchoolContext';
-import {
-  FeeReceiptTemplateConfig,
-  CustomReceiptField,
-  StandardFeeItemConfig,
-  FeeCategory,
-} from '../types';
-import { RECEIPT_PRESETS } from '../data/mockReceiptConfig';
+import { FeeCategory } from '../types';
 import { generateAndDownloadFeeStatement } from '../utils/pdfExport';
 import { CompressedFileUpload } from './CompressedFileUpload';
 
@@ -49,7 +35,6 @@ export const ReceiptCustomizerTab: React.FC = () => {
     resetReceiptConfigToDefault,
     students,
     invoices,
-    registeredSchools,
   } = useSchool();
 
   const [activeSection, setActiveSection] = useState<
@@ -76,6 +61,9 @@ export const ReceiptCustomizerTab: React.FC = () => {
   // Editing Item / Field states
   const [editingFieldId, setEditingFieldId] = useState<string | null>(null);
   const [editingFeeItemId, setEditingFeeItemId] = useState<string | null>(null);
+  const [confirmResetDefaults, setConfirmResetDefaults] = useState(false);
+  const [confirmDeleteFieldId, setConfirmDeleteFieldId] = useState<string | null>(null);
+  const [confirmDeleteFeeId, setConfirmDeleteFeeId] = useState<string | null>(null);
 
   const sampleStudent = students[0];
   const sampleInvoice = invoices[0];
@@ -138,41 +126,6 @@ export const ReceiptCustomizerTab: React.FC = () => {
     }
   };
 
-  const themeColors = {
-    classic_navy: {
-      bg: 'from-slate-900 to-indigo-950',
-      badge: 'bg-indigo-100 text-indigo-800 border-indigo-200',
-      accent: 'border-indigo-600',
-      text: 'text-indigo-900',
-    },
-    emerald_ke: {
-      bg: 'from-emerald-950 to-slate-900',
-      badge: 'bg-emerald-100 text-emerald-800 border-emerald-200',
-      accent: 'border-emerald-600',
-      text: 'text-emerald-900',
-    },
-    maroon_heritage: {
-      bg: 'from-rose-950 to-slate-900',
-      badge: 'bg-rose-100 text-rose-800 border-rose-200',
-      accent: 'border-rose-600',
-      text: 'text-rose-900',
-    },
-    slate_modern: {
-      bg: 'from-slate-900 to-slate-800',
-      badge: 'bg-slate-100 text-slate-800 border-slate-200',
-      accent: 'border-slate-600',
-      text: 'text-slate-900',
-    },
-    amber_gold: {
-      bg: 'from-amber-950 to-slate-900',
-      badge: 'bg-amber-100 text-amber-900 border-amber-200',
-      accent: 'border-amber-600',
-      text: 'text-amber-900',
-    },
-  };
-
-  const currentTheme = themeColors[feeReceiptConfig.colorTheme || 'classic_navy'];
-
   return (
     <div className="space-y-6">
       {/* Top Banner & Action Header */}
@@ -198,19 +151,38 @@ export const ReceiptCustomizerTab: React.FC = () => {
         </div>
 
         <div className="flex items-center flex-wrap gap-2 shrink-0">
-          <button
-            id="admin-reset-receipt-defaults-btn"
-            onClick={() => {
-              if (window.confirm('Reset all receipt customization preferences to default Kenya CBC settings?')) {
-                resetReceiptConfigToDefault();
-                showToast('Reset all receipt customization to standard default settings.');
-              }
-            }}
-            className="inline-flex items-center space-x-1.5 px-3 py-2 bg-white/10 hover:bg-white/20 text-white rounded-xl text-xs font-semibold border border-white/20 transition-colors"
-          >
-            <RotateCcw className="w-3.5 h-3.5" />
-            <span>Reset Defaults</span>
-          </button>
+          {confirmResetDefaults ? (
+            <div className="inline-flex items-center space-x-1.5 bg-white/15 border border-white/25 rounded-xl px-2.5 py-1.5 text-xs">
+              <span className="text-white font-semibold">Reset defaults?</span>
+              <button
+                type="button"
+                onClick={() => {
+                  resetReceiptConfigToDefault();
+                  setConfirmResetDefaults(false);
+                  showToast('Reset all receipt customization to standard default settings.');
+                }}
+                className="px-2 py-0.5 bg-rose-600 hover:bg-rose-500 text-white rounded-md font-bold"
+              >
+                Confirm
+              </button>
+              <button
+                type="button"
+                onClick={() => setConfirmResetDefaults(false)}
+                className="px-2 py-0.5 bg-white/10 hover:bg-white/20 text-white rounded-md font-semibold"
+              >
+                Cancel
+              </button>
+            </div>
+          ) : (
+            <button
+              id="admin-reset-receipt-defaults-btn"
+              onClick={() => setConfirmResetDefaults(true)}
+              className="inline-flex items-center space-x-1.5 px-3 py-2 bg-white/10 hover:bg-white/20 text-white rounded-xl text-xs font-semibold border border-white/20 transition-colors"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>Reset Defaults</span>
+            </button>
+          )}
           <button
             id="admin-download-sample-receipt-pdf-btn"
             onClick={handleDownloadSamplePdf}
@@ -705,19 +677,37 @@ export const ReceiptCustomizerTab: React.FC = () => {
                       </button>
 
                       {/* Delete Button */}
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (window.confirm(`Delete custom field "${field.label}" from receipts?`)) {
-                            deleteCustomReceiptField(field.id);
-                            showToast(`Deleted field "${field.label}"`);
-                          }
-                        }}
-                        className="p-1.5 text-rose-600 hover:text-rose-800 hover:bg-rose-50 rounded-lg transition-colors"
-                        title="Delete this custom detail"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
+                      {confirmDeleteFieldId === field.id ? (
+                        <div className="inline-flex items-center space-x-1">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              deleteCustomReceiptField(field.id);
+                              setConfirmDeleteFieldId(null);
+                              showToast(`Deleted field "${field.label}"`);
+                            }}
+                            className="px-2 py-1 bg-rose-600 hover:bg-rose-700 text-white rounded-lg text-[11px] font-bold"
+                          >
+                            Confirm
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteFieldId(null)}
+                            className="px-2 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-[11px] font-semibold"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteFieldId(field.id)}
+                          className="p-1.5 text-rose-600 hover:text-rose-800 hover:bg-rose-50 rounded-lg transition-colors"
+                          title="Delete this custom detail"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      )}
                     </div>
                   </div>
 
@@ -846,19 +836,37 @@ export const ReceiptCustomizerTab: React.FC = () => {
                       Edit
                     </button>
 
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (window.confirm(`Delete fee levy "${item.description}"?`)) {
-                          deleteStandardFeeItem(item.id);
-                          showToast(`Deleted fee levy "${item.description}"`);
-                        }
-                      }}
-                      className="p-1.5 text-rose-600 hover:text-rose-800 hover:bg-rose-50 rounded-lg transition-colors"
-                      title="Delete this fee levy"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
+                    {confirmDeleteFeeId === item.id ? (
+                      <div className="inline-flex items-center space-x-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            deleteStandardFeeItem(item.id);
+                            setConfirmDeleteFeeId(null);
+                            showToast(`Deleted fee levy "${item.description}"`);
+                          }}
+                          className="px-2 py-1 bg-rose-600 hover:bg-rose-700 text-white rounded-lg text-[11px] font-bold"
+                        >
+                          Confirm
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteFeeId(null)}
+                          className="px-2 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-[11px] font-semibold"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteFeeId(item.id)}
+                        className="p-1.5 text-rose-600 hover:text-rose-800 hover:bg-rose-50 rounded-lg transition-colors"
+                        title="Delete this fee levy"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    )}
                   </div>
 
                   {/* Inline Fee Editor */}

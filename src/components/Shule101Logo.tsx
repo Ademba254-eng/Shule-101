@@ -1,6 +1,6 @@
 import React from 'react';
 
-export interface Shule101LogoProps {
+interface Shule101LogoProps {
   variant?: 'full' | 'mark' | 'horizontal';
   size?: 'sm' | 'md' | 'lg' | 'xl' | '2xl';
   className?: string;
@@ -167,7 +167,3 @@ export const Shule101Logo: React.FC<Shule101LogoProps> = ({
     </div>
   );
 };
-
-// Aliases for backwards compatibility
-export const ShuleCentralLogo = Shule101Logo;
-export type ShuleCentralLogoProps = Shule101LogoProps;

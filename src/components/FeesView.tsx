@@ -3,49 +3,36 @@ import { useSchool } from '../context/SchoolContext';
 import {
   CreditCard,
   Search,
-  Filter,
-  CheckCircle2,
-  AlertTriangle,
-  Clock,
   Plus,
   Send,
-  Printer,
   FileText,
-  ArrowDownRight,
-  TrendingUp,
   Receipt,
   X,
   ArrowLeft,
   UserPlus,
+  CheckCircle2,
 } from 'lucide-react';
 import { FeeInvoice } from '../types';
-import { PaymentModal } from './PaymentModal';
 import { EditFeeBalanceModal } from './EditFeeBalanceModal';
 import { FeeStatementModal } from './FeeStatementModal';
 import { FinanceRegisterStudentModal } from './FinanceRegisterStudentModal';
-import { Edit3, BookOpen, GraduationCap, FileCheck } from 'lucide-react';
+import { Forbidden403View } from './Forbidden403View';
+import { Edit3, GraduationCap, FileCheck } from 'lucide-react';
 
 interface FeesViewProps {
   onOpenPaymentModal: (invoiceId?: string) => void;
-  isPaymentModalOpen: boolean;
-  selectedInvoiceIdForPayment?: string;
-  onClosePaymentModal: () => void;
   onNavigateToDashboard?: () => void;
 }
 
 export const FeesView: React.FC<FeesViewProps> = ({
   onOpenPaymentModal,
-  isPaymentModalOpen,
-  selectedInvoiceIdForPayment,
-  onClosePaymentModal,
   onNavigateToDashboard,
 }) => {
   const {
-    invoices,
-    students,
+    accessibleInvoices,
     accessibleStudents,
     activeDivision,
-    assignedClass,
+    isDirectorateAdmin,
     currentUser,
     currentSchool,
     stats,
@@ -54,9 +41,10 @@ export const FeesView: React.FC<FeesViewProps> = ({
     sendAutomatedNoticeToParent,
   } = useSchool();
 
-  const isTeacher = activeDivision === 'teacher';
+  const isTeacher = activeDivision === 'teacher' && !isDirectorateAdmin;
   const isPrincipal = activeDivision === 'principal';
-  const isFinance = activeDivision === 'finance' || currentUser?.staffDivision === 'finance';
+  const isFinance =
+    isDirectorateAdmin || activeDivision === 'finance' || currentUser?.staffDivision === 'finance';
 
   const [statusFilter, setStatusFilter] = useState<string>('All');
   const [searchQuery, setSearchQuery] = useState('');
@@ -66,16 +54,15 @@ export const FeesView: React.FC<FeesViewProps> = ({
   const [statementInvoiceId, setStatementInvoiceId] = useState<string | undefined>(undefined);
   const [statementInitialEdit, setStatementInitialEdit] = useState<boolean>(false);
   const [isRegisterModalOpen, setIsRegisterModalOpen] = useState<boolean>(false);
+  const [feeToastNotice, setFeeToastNotice] = useState<string | null>(null);
 
-  // Filtered invoices (teachers only see invoices for their assigned class students)
   const filteredInvoices = useMemo(() => {
-    const studentPool = isTeacher ? accessibleStudents : students;
-
-    return invoices.filter((inv) => {
-      const student = studentPool.find((s) => s.id === inv.studentId);
+    if (isTeacher) return [];
+    return accessibleInvoices.filter((inv) => {
+      const student = accessibleStudents.find((s) => s.id === inv.studentId);
       if (!student) return false;
 
-      const matchesGrade = isTeacher || selectedGrade === 'All' || student.grade === selectedGrade;
+      const matchesGrade = selectedGrade === 'All' || student.grade === selectedGrade;
       const matchesStatus = statusFilter === 'All' || inv.status === statusFilter.toLowerCase();
       const fullName = `${student.firstName} ${student.lastName}`.toLowerCase();
       const matchesSearch =
@@ -85,10 +72,11 @@ export const FeesView: React.FC<FeesViewProps> = ({
 
       return matchesGrade && matchesStatus && matchesSearch;
     });
-  }, [invoices, isTeacher, accessibleStudents, students, selectedGrade, statusFilter, searchQuery]);
+  }, [accessibleInvoices, isTeacher, accessibleStudents, selectedGrade, statusFilter, searchQuery]);
 
   // Aggregate Payment History
   const allPayments = useMemo(() => {
+    if (isTeacher) return [];
     const list: {
       receiptNo: string;
       date: string;
@@ -100,8 +88,8 @@ export const FeesView: React.FC<FeesViewProps> = ({
       recordedBy: string;
     }[] = [];
 
-    invoices.forEach((inv) => {
-      const student = students.find((s) => s.id === inv.studentId);
+    accessibleInvoices.forEach((inv) => {
+      const student = accessibleStudents.find((s) => s.id === inv.studentId);
       inv.paymentHistory.forEach((pay) => {
         list.push({
           receiptNo: pay.receiptNo,
@@ -117,7 +105,16 @@ export const FeesView: React.FC<FeesViewProps> = ({
     });
 
     return list.sort((a, b) => b.date.localeCompare(a.date));
-  }, [invoices, students]);
+  }, [accessibleInvoices, accessibleStudents, isTeacher]);
+
+  if (isTeacher) {
+    return (
+      <Forbidden403View
+        attemptedPath="/fees"
+        onReturnHome={onNavigateToDashboard || (() => {})}
+      />
+    );
+  }
 
   return (
     <div className="space-y-6">
@@ -134,25 +131,12 @@ export const FeesView: React.FC<FeesViewProps> = ({
         </div>
 
         <div className="flex items-center space-x-2">
-          {onNavigateToDashboard && (
-            <button
-              id="fees-cancel-btn"
-              type="button"
-              onClick={onNavigateToDashboard}
-              className="inline-flex items-center space-x-1.5 px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 hover:text-slate-900 border border-slate-300 rounded-xl text-xs font-semibold shadow-2xs transition-colors"
-              title="Cancel and return to Dashboard page"
-            >
-              <ArrowLeft className="w-4 h-4 text-slate-500" />
-              <span>Cancel</span>
-            </button>
-          )}
-
           {isFinance && (
             <>
               <button
                 id="fees-edit-statement-top-btn"
                 onClick={() => {
-                  const targetInv = filteredInvoices[0] || invoices[0];
+                  const targetInv = filteredInvoices[0] || accessibleInvoices[0];
                   if (targetInv) {
                     setStatementStudentId(targetInv.studentId);
                     setStatementInvoiceId(targetInv.id);
@@ -168,7 +152,7 @@ export const FeesView: React.FC<FeesViewProps> = ({
 
               <button
                 id="fees-edit-balance-top-btn"
-                onClick={() => setEditingFeeInvoice(filteredInvoices[0] || invoices[0])}
+                onClick={() => setEditingFeeInvoice(filteredInvoices[0] || accessibleInvoices[0])}
                 className="inline-flex items-center space-x-1.5 px-3.5 py-2 bg-slate-800 hover:bg-slate-700 text-white rounded-xl text-xs font-semibold shadow-xs transition-colors"
               >
                 <Edit3 className="w-4 h-4 text-amber-400" />
@@ -195,29 +179,25 @@ export const FeesView: React.FC<FeesViewProps> = ({
               </button>
             </>
           )}
-
-          {isTeacher && (
-            <button
-              id="teacher-batch-remind-btn"
-              onClick={() => {
-                const pendingClassInvoices = filteredInvoices.filter((i) => i.balance > 0);
-                if (pendingClassInvoices.length === 0) {
-                  alert(`All students in ${assignedClass || 'your class'} have cleared their fee balances!`);
-                  return;
-                }
-                pendingClassInvoices.forEach((inv) => {
-                  sendAutomatedNoticeToParent(inv.studentId, 'fee_reminder');
-                });
-                alert(`Fee reminders dispatched to guardians of all ${pendingClassInvoices.length} student(s) with pending balances in ${assignedClass || 'your class'}!`);
-              }}
-              className="inline-flex items-center space-x-1.5 px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-semibold shadow-xs transition-colors"
-            >
-              <Send className="w-4 h-4" />
-              <span>Send Batch Fee Reminders ({filteredInvoices.filter((i) => i.balance > 0).length})</span>
-            </button>
-          )}
         </div>
       </div>
+
+      {feeToastNotice && (
+        <div className="bg-emerald-600 text-white px-4 py-2.5 rounded-xl text-xs font-semibold flex items-center justify-between shadow-xs">
+          <div className="flex items-center space-x-2">
+            <CheckCircle2 className="w-4 h-4 text-emerald-200 flex-shrink-0" />
+            <span>{feeToastNotice}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setFeeToastNotice(null)}
+            className="p-1 hover:bg-emerald-700 rounded-lg text-emerald-100 hover:text-white"
+            aria-label="Dismiss notification"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
 
       {/* Division Context Banner */}
       {isFinance && (
@@ -253,7 +233,7 @@ export const FeesView: React.FC<FeesViewProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => setEditingFeeInvoice(filteredInvoices[0] || invoices[0])}
+              onClick={() => setEditingFeeInvoice(filteredInvoices[0] || accessibleInvoices[0])}
               className="text-xs text-amber-800 font-bold bg-white hover:bg-amber-50 px-3 py-1.5 rounded-lg border border-amber-300 flex items-center space-x-1.5 transition"
             >
               <Edit3 className="w-3.5 h-3.5 text-amber-600" />
@@ -274,53 +254,13 @@ export const FeesView: React.FC<FeesViewProps> = ({
                 Principal / Headmaster Financial Audit Overview
               </span>
               <p className="text-slate-500 text-xs mt-0.5">
-                Executive view of all {students.length} pupils across all grades in {currentSchool?.name || 'the school'}, total billing, and revenue collections.
+                Executive view of all {accessibleStudents.length} pupils across all grades in {currentSchool?.name || 'the school'}, total billing, and revenue collections.
               </p>
             </div>
           </div>
           <span className="text-xs font-bold text-purple-700 bg-white px-2.5 py-1 rounded-lg border border-purple-200">
-            {students.length} Total Enrolled Pupils
+            {accessibleStudents.length} Total Enrolled Pupils
           </span>
-        </div>
-      )}
-
-      {isTeacher && (
-        <div className="bg-indigo-50/90 border border-indigo-200 rounded-xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-2xs">
-          <div className="flex items-center space-x-3">
-            <div className="w-9 h-9 rounded-xl bg-indigo-600 text-white flex items-center justify-center font-bold shadow-xs">
-              <BookOpen className="w-4 h-4" />
-            </div>
-            <div>
-              <div className="flex items-center space-x-2">
-                <span className="font-bold text-slate-900 text-sm">
-                  Class Teacher Fee Follow-Up Roster: {assignedClass || 'Grade 10-A'}
-                </span>
-                <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-indigo-100 text-indigo-900 border border-indigo-200">
-                  Fee Reminder Role
-                </span>
-              </div>
-              <p className="text-slate-600 text-xs mt-0.5">
-                Viewing billing status for {filteredInvoices.length} pupils in {assignedClass || 'Grade 10-A'}. <strong>Teachers can send fee reminders to parents.</strong> Recording fee payments, receipts, and invoice modifications is exclusively handled by the Finance Department.
-              </p>
-            </div>
-          </div>
-          <div className="flex items-center space-x-2 self-start sm:self-auto">
-            {onNavigateToDashboard && (
-              <button
-                id="teacher-banner-cancel-btn"
-                type="button"
-                onClick={onNavigateToDashboard}
-                className="inline-flex items-center space-x-1 px-3 py-1 bg-white hover:bg-slate-100 text-slate-700 hover:text-slate-900 border border-slate-300 rounded-lg text-xs font-semibold shadow-2xs transition-colors"
-                title="Cancel and return to Dashboard"
-              >
-                <ArrowLeft className="w-3.5 h-3.5 text-slate-500" />
-                <span>Cancel</span>
-              </button>
-            )}
-            <span className="text-xs text-indigo-700 font-semibold bg-white px-2.5 py-1 rounded-lg border border-indigo-200">
-              🔒 {assignedClass || 'Grade 10-A'} Scoped
-            </span>
-          </div>
         </div>
       )}
 
@@ -370,7 +310,7 @@ export const FeesView: React.FC<FeesViewProps> = ({
           <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider block">Overdue Accounts</span>
           <div className="mt-2 flex items-baseline justify-between">
             <span className="text-2xl font-bold text-rose-600">
-              {invoices.filter((i) => i.status === 'overdue').length}
+              {accessibleInvoices.filter((i) => i.status === 'overdue').length}
             </span>
             <span className="text-xs font-semibold text-rose-700 bg-rose-50 px-2 py-0.5 rounded-full border border-rose-200">
               Requires Action
@@ -446,8 +386,30 @@ export const FeesView: React.FC<FeesViewProps> = ({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 bg-white">
-              {filteredInvoices.map((inv) => {
-                const student = students.find((s) => s.id === inv.studentId);
+              {filteredInvoices.length === 0 ? (
+                <tr>
+                  <td colSpan={9} className="px-4 py-10 text-center text-slate-500">
+                    <p className="font-semibold text-slate-700">No invoices match your active filters.</p>
+                    <p className="text-[11px] text-slate-400 mt-0.5">
+                      Adjust your status filter, grade selection, or search query.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSearchQuery('');
+                        setStatusFilter('All');
+                        setSelectedGrade('All');
+                      }}
+                      className="mt-3 inline-flex items-center space-x-1.5 px-3.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold text-xs transition-colors"
+                    >
+                      <ArrowLeft className="w-3.5 h-3.5" />
+                      <span>Reset Filters</span>
+                    </button>
+                  </td>
+                </tr>
+              ) : (
+              filteredInvoices.map((inv) => {
+                const student = accessibleStudents.find((s) => s.id === inv.studentId);
                 const isOverdue = inv.status === 'overdue';
 
                 return (
@@ -545,7 +507,10 @@ export const FeesView: React.FC<FeesViewProps> = ({
                               id={`send-fee-reminder-${inv.id}`}
                               onClick={() => {
                                 sendAutomatedNoticeToParent(inv.studentId, 'fee_reminder');
-                                alert(`Fee reminder dispatched to ${student?.guardian.name} for ${student?.firstName}'s balance of KSh ${inv.balance.toLocaleString()}!`);
+                                setFeeToastNotice(
+                                  `Fee reminder dispatched to ${student?.guardian.name || 'parent'} for ${student?.firstName || 'student'}'s balance of KSh ${inv.balance.toLocaleString()}!`
+                                );
+                                setTimeout(() => setFeeToastNotice(null), 5000);
                               }}
                               className="inline-flex items-center space-x-1 px-2.5 py-1 text-slate-700 bg-slate-100 hover:bg-slate-200 border border-slate-300 rounded-lg text-xs font-semibold shadow-2xs transition-colors"
                               title="Send Fee Reminder Message to Parent"
@@ -569,7 +534,8 @@ export const FeesView: React.FC<FeesViewProps> = ({
                     </td>
                   </tr>
                 );
-              })}
+              })
+              )}
             </tbody>
           </table>
         </div>
@@ -705,20 +671,13 @@ export const FeesView: React.FC<FeesViewProps> = ({
         </div>
       )}
 
-      {/* Payment Modal */}
-      {isPaymentModalOpen && (
-        <PaymentModal
-          invoiceId={selectedInvoiceIdForPayment}
-          onClose={onClosePaymentModal}
+      {/* Edit Fee Balance Modal (Finance Division) */}
+      {editingFeeInvoice && (
+        <EditFeeBalanceModal
+          invoiceId={editingFeeInvoice.id}
+          onClose={() => setEditingFeeInvoice(null)}
         />
       )}
-
-      {/* Edit Fee Balance Modal (Finance Division) */}
-      <EditFeeBalanceModal
-        invoice={editingFeeInvoice}
-        isOpen={!!editingFeeInvoice}
-        onClose={() => setEditingFeeInvoice(null)}
-      />
 
       {/* Fee Statement Modal (View & Finance Edit) */}
       {statementStudentId && (
@@ -743,7 +702,7 @@ export const FeesView: React.FC<FeesViewProps> = ({
         isOpen={isRegisterModalOpen}
         onClose={() => setIsRegisterModalOpen(false)}
         onSuccess={(newStdId) => {
-          const newStd = students.find((s) => s.id === newStdId);
+          const newStd = accessibleStudents.find((s) => s.id === newStdId);
           if (newStd) {
             setSearchQuery(newStd.firstName);
           }

@@ -1,7 +1,6 @@
 import React, { useState } from 'react';
 import { useSchool } from '../context/SchoolContext';
-import { FeeInvoice } from '../types';
-import { ShieldAlert, Send, ArrowLeft, Download, CheckCircle2, FileText } from 'lucide-react';
+import { ShieldAlert, ArrowLeft, Download, CheckCircle2 } from 'lucide-react';
 import { CompressedFileUpload } from './CompressedFileUpload';
 import { generateAndDownloadSingleReceiptPDF } from '../utils/pdfExport';
 import { CompressedFileResult } from '../utils/fileCompression';
@@ -17,9 +16,17 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
   onClose,
   onSuccess,
 }) => {
-  const { invoices, students, activeRole, activeDivision, recordFeePayment, sendAutomatedNoticeToParent, feeReceiptConfig } = useSchool();
+  const {
+    accessibleInvoices: invoices,
+    accessibleStudents: students,
+    activeRole,
+    activeDivision,
+    isDirectorateAdmin,
+    recordFeePayment,
+    feeReceiptConfig,
+  } = useSchool();
 
-  const isTeacher = activeRole === 'staff' && activeDivision === 'teacher';
+  const isTeacherOnly = activeRole === 'staff' && activeDivision === 'teacher' && !isDirectorateAdmin;
 
   const [selectedInvoiceId, setSelectedInvoiceId] = useState<string>(
     invoiceId || invoices.find((inv) => inv.balance > 0)?.id || invoices[0]?.id || ''
@@ -27,6 +34,7 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
 
   const selectedInvoice = invoices.find((inv) => inv.id === selectedInvoiceId);
   const student = selectedInvoice ? students.find((s) => s.id === selectedInvoice.studentId) : undefined;
+  const isUnauthorizedAccess = isTeacherOnly || Boolean(invoiceId && !selectedInvoice) || !selectedInvoice || !student;
 
   const [amount, setAmount] = useState<number>(selectedInvoice ? selectedInvoice.balance : 25000);
   const [method, setMethod] = useState<'Credit/Debit Card' | 'Bank Transfer' | 'Cash' | 'Mobile Money' | 'Online Portal'>('Mobile Money');
@@ -73,7 +81,7 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
 
   const handleProcessPayment = (e: React.FormEvent) => {
     e.preventDefault();
-    if (isTeacher) return;
+    if (isUnauthorizedAccess) return;
     if (!selectedInvoice || amount <= 0) return;
 
     recordFeePayment(selectedInvoice.id, amount, method, referenceNotes, payerAccount, payerName, paymentDate);
@@ -84,7 +92,7 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs overflow-y-auto">
+    <div className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs overflow-y-auto">
       <div className="relative w-full max-w-lg bg-white rounded-2xl shadow-2xl border border-slate-200 overflow-hidden animate-in fade-in zoom-in-95 my-8">
         {/* Modal Header */}
         <div className="px-6 py-4 bg-slate-900 text-white flex items-center justify-between">
@@ -98,10 +106,10 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
             </button>
             <div>
               <span className="font-bold text-sm block">
-                {receiptGenerated ? 'Payment Receipt Confirmation' : isTeacher ? 'Fee Policy Restriction' : 'Record School Fee Payment'}
+                {receiptGenerated ? 'Payment Receipt Confirmation' : isUnauthorizedAccess ? 'Access Denied (403)' : 'Record School Fee Payment'}
               </span>
               <span className="text-[11px] text-slate-400">
-                {isTeacher ? 'Teacher Division Access Control' : 'Bursar & Finance Office'}
+                {isUnauthorizedAccess ? 'Role & Data Isolation Control' : 'Bursar & Finance Office'}
               </span>
             </div>
           </div>
@@ -114,59 +122,31 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
           </button>
         </div>
 
-        {isTeacher ? (
-          /* Restricted View for Teachers */
+        {isUnauthorizedAccess ? (
+          /* Strict Access Denied View without exposing any invoice or balance details */
           <div className="p-6 space-y-5 text-slate-900">
             <div className="text-center">
-              <div className="w-12 h-12 rounded-2xl bg-amber-100 text-amber-700 flex items-center justify-center mx-auto mb-3">
+              <div className="w-12 h-12 rounded-2xl bg-rose-100 text-rose-700 flex items-center justify-center mx-auto mb-3">
                 <ShieldAlert className="w-6 h-6" />
               </div>
-              <h3 className="text-base font-bold text-slate-900">Finance Department Authority Required</h3>
+              <h3 className="text-base font-bold text-slate-900">Financial Data Access Denied (403)</h3>
               <p className="text-xs text-slate-500 mt-1 max-w-sm mx-auto">
-                Recording fee payments, adjusting invoices, and generating official bursary receipts is exclusively reserved for the <strong>Finance & Bursar Department</strong>.
+                {isTeacherOnly
+                  ? 'Teaching staff are restricted from viewing student fee balances, invoices, or payment records. Contact your school Finance & Bursar Office.'
+                  : 'The requested fee invoice is unavailable or outside your authorized school or family scope.'}
               </p>
             </div>
 
-            {selectedInvoice && student && (
-              <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 text-xs space-y-2">
-                <div className="flex justify-between">
-                  <span className="text-slate-500">Student:</span>
-                  <span className="font-bold text-slate-900">{student.firstName} {student.lastName} ({student.grade})</span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-slate-500">Guardian:</span>
-                  <span className="font-medium text-slate-800">{student.guardian.name} ({student.guardian.phone})</span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-slate-500">Pending Balance:</span>
-                  <span className="font-bold text-amber-700">KSh {selectedInvoice.balance.toLocaleString()}</span>
-                </div>
-              </div>
-            )}
-
-            <div className="flex items-center space-x-3 pt-2">
+            <div className="flex items-center justify-center pt-2">
               <button
                 id="payment-modal-cancel-btn"
                 type="button"
                 onClick={onClose}
-                className="flex-1 px-4 py-2.5 border border-slate-200 text-slate-700 hover:bg-slate-50 rounded-xl text-xs font-semibold flex items-center justify-center space-x-1 transition"
+                className="px-5 py-2.5 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-semibold flex items-center justify-center space-x-1 transition"
               >
                 <ArrowLeft className="w-3.5 h-3.5 mr-1" />
                 <span>Back</span>
               </button>
-              {selectedInvoice && student && (
-                <button
-                  onClick={() => {
-                    sendAutomatedNoticeToParent(student.id, 'fee_reminder');
-                    alert(`Fee reminder dispatched to guardian ${student.guardian.name} for ${student.firstName}'s pending balance of KSh ${selectedInvoice.balance.toLocaleString()}!`);
-                    onClose();
-                  }}
-                  className="flex-1 px-4 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-semibold shadow-xs flex items-center justify-center space-x-1.5 transition"
-                >
-                  <Send className="w-3.5 h-3.5" />
-                  <span>Send Fee Reminder</span>
-                </button>
-              )}
             </div>
           </div>
         ) : receiptGenerated ? (
@@ -375,7 +355,7 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
                 <label className="block font-semibold text-slate-700 mb-1">Payment Channel / Instrument</label>
                 <select
                   value={method}
-                  onChange={(e) => handleMethodChange(e.target.value as any)}
+                  onChange={(e) => handleMethodChange(e.target.value as typeof method)}
                   className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-slate-900 font-medium text-xs"
                 >
                   <option value="Mobile Money">M-Pesa / Mobile Money (Paybill / Till)</option>

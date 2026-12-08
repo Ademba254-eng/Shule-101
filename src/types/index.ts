@@ -81,23 +81,113 @@ export interface UserAccount {
   title?: string;
   avatar?: string;
   studentId?: string;
+  linkedStudentIds?: string[];
   schoolId?: string;
+  authorizedSchoolIds?: string[];
   schoolName?: string;
+  accountStatus?: 'active' | 'revoked';
   isAdmin?: boolean;
   twoFactorEnabled?: boolean;
   isLocked?: boolean;
   phone?: string;
   lastLogin?: string;
+  emailVerified?: boolean;
+  authProvider?: 'firebase_email' | 'firebase_google' | 'demo';
 }
+
+export type AdminLevel = 'super_admin' | 'system_admin' | 'department_admin';
+export type DepartmentAdminScope = 'all' | 'finance' | 'academics' | 'operations' | 'it_security';
 
 export interface AdminSession {
   token: string;
+  adminUid?: string;
   adminEmail: string;
   adminName: string;
   verifiedAt: string;
   expiresAt: string;
-  twoFactorMethod: 'totp' | 'email_otp' | 'recovery_key';
-  clearanceLevel: 'Master System Administrator' | 'National Directorate Overseer';
+  twoFactorMethod: 'totp' | 'firebase_password' | 'firebase_google' | 'recovery_key';
+  adminLevel: AdminLevel;
+  departmentScope?: DepartmentAdminScope;
+  clearanceLevel:
+    | 'Super Administrator'
+    | 'System Administrator'
+    | 'Department Administrator'
+    | 'Master System Administrator'
+    | 'National Directorate Overseer';
+}
+
+export interface FirebaseAdminRecord {
+  uid: string;
+  email: string;
+  displayName: string;
+  title: string;
+  adminLevel: AdminLevel;
+  departmentScope?: DepartmentAdminScope;
+  grantedByUid: string;
+  grantedByEmail: string;
+  grantedAtIso: string;
+  updatedByUid?: string;
+  updatedAtIso?: string;
+  isRootOwner?: boolean;
+}
+
+export interface FirebaseUserDirectoryEntry {
+  uid: string;
+  email: string;
+  displayName: string;
+  role: 'staff' | 'parent' | 'admin';
+  staffDivision?: StaffDivision;
+  schoolId: string;
+  schoolName: string;
+  emailVerified: boolean;
+  accountStatus?: 'active' | 'revoked';
+  revokedAtIso?: string;
+  revokedReason?: string;
+  updatedAtIso: string;
+}
+
+export interface FirebaseRecoveryConfigStatus {
+  configured: boolean;
+  keyHint?: string;
+  kdfAlgorithm?: string;
+  kdfIterations?: number;
+  failedAttempts?: number;
+  lockedUntilIso?: string;
+  rotatedByEmail?: string;
+  rotatedAtIso?: string;
+}
+
+export interface FirebaseTotpStatus {
+  enrolled: boolean;
+  enrolledAtIso?: string;
+  updatedAtIso?: string;
+  failedAttempts?: number;
+  lockedUntilIso?: string;
+}
+
+export interface FirebaseSuccessionConfig {
+  primarySuperAdminUid: string;
+  primarySuperAdminEmail: string;
+  designatedSuccessorUid?: string;
+  designatedSuccessorEmail?: string;
+  designatedSuccessorName?: string;
+  successionKeyHint?: string;
+  successionEnabled: boolean;
+  claimedViaSuccession?: boolean;
+  updatedAtIso?: string;
+}
+
+export interface FirebaseAdminAuditEntry {
+  logId: string;
+  eventType: string;
+  severity: 'low' | 'medium' | 'high' | 'critical';
+  actorUid: string;
+  actorEmail: string;
+  actorAdminLevel?: AdminLevel;
+  targetResource: string;
+  details: string;
+  status: 'success' | 'blocked' | 'warning';
+  createdAtIso: string;
 }
 
 export interface SecurityAuditLog {
@@ -105,9 +195,19 @@ export interface SecurityAuditLog {
   timestamp: string;
   eventType:
     | 'AUTH_SUCCESS_2FA'
+    | 'ADMIN_2FA_TOTP_ENROLLED'
     | 'AUTH_FAILURE_403'
     | 'UNAUTHORIZED_URL_ATTEMPT'
     | 'USER_PERMISSION_CHANGED'
+    | 'ADMIN_GRANTED'
+    | 'ADMIN_PRIVILEGE_UPDATED'
+    | 'ADMIN_REVOKED'
+    | 'ADMIN_SESSION_TERMINATED'
+    | 'RECOVERY_KEY_ROTATED'
+    | 'RECOVERY_BRUTEFORCE_LOCKOUT'
+    | 'SUPER_ADMIN_SUCCESSION'
+    | 'SETTINGS_UPDATE'
+    | 'CLOUDFLARE_D1_OPERATION'
     | 'ACCOUNT_LOCKED'
     | 'ACCOUNT_UNLOCKED'
     | 'REGISTRY_MODIFIED'
@@ -116,13 +216,38 @@ export interface SecurityAuditLog {
     | 'FEE_OVERRIDE_ADMIN'
     | 'FEE_PAYMENT_RECORDED'
     | 'SUBSCRIPTION_UPDATE'
-    | 'PARENT_PORTAL_CONFIG';
-  severity: 'low' | 'medium' | 'high' | 'critical';
+    | 'PARENT_PORTAL_CONFIG'
+    | 'LEGAL_CONSENT_ACCEPTED';
+  severity: 'low' | 'medium' | 'high' | 'critical' | 'info' | 'warning';
   actorEmail: string;
   ipAddress: string;
   targetResource: string;
   details: string;
   status: 'success' | 'blocked' | 'warning';
+}
+
+export type LegalAcceptanceChannel =
+  | 'firebase_signup'
+  | 'google_signin'
+  | 'portal_gate'
+  | 'signin_checkbox';
+
+export interface LegalConsentRecord {
+  receiptId: string;
+  uid: string;
+  email: string;
+  displayName: string;
+  role: 'staff' | 'parent' | 'admin';
+  schoolId: string;
+  schoolName: string;
+  termsVersion: string;
+  privacyVersion: string;
+  agreedTerms: boolean;
+  agreedPrivacy: boolean;
+  agreedChildDataProcessing: boolean;
+  acceptanceChannel: LegalAcceptanceChannel;
+  userAgent: string;
+  acceptedAtIso: string;
 }
 
 export interface EmergencyBroadcast {
@@ -154,6 +279,7 @@ export interface AssignedTeacherInfo {
 
 export interface Student {
   id: string;
+  schoolId: string;
   admissionNo: string;
   rollNumber: string;
   firstName: string;
@@ -190,6 +316,7 @@ export interface SubjectGrade {
 }
 
 export interface StudentAcademicRecord {
+  schoolId: string;
   studentId: string;
   term: 'Term 1' | 'Term 2' | 'Term 3';
   academicYear: string;
@@ -198,12 +325,15 @@ export interface StudentAcademicRecord {
   rank: number;
   totalStudentsInClass: number;
   attendancePercentage: number;
+  attendanceDaysPresent?: number;
+  attendanceTotalDays?: number;
   conductRemarks: string;
   principalRemarks: string;
 }
 
 export interface DailyAttendanceEntry {
   id: string;
+  schoolId: string;
   date: string; // YYYY-MM-DD
   studentId: string;
   status: AttendanceStatus;
@@ -235,6 +365,7 @@ export interface FeeInvoiceItem {
 
 export interface FeeInvoice {
   id: string;
+  schoolId: string;
   invoiceNo: string;
   studentId: string;
   term: string;
@@ -251,6 +382,7 @@ export interface FeeInvoice {
 
 export interface DirectMessage {
   id: string;
+  schoolId: string;
   threadId: string;
   studentId: string;
   senderRole: 'school_admin' | 'teacher' | 'parent';
@@ -264,6 +396,7 @@ export interface DirectMessage {
 
 export interface MessageThread {
   id: string;
+  schoolId: string;
   studentId: string;
   parentName: string;
   parentPhone: string;
@@ -279,6 +412,7 @@ export interface MessageThread {
 
 export interface SchoolAnnouncement {
   id: string;
+  schoolId: string;
   title: string;
   content: string;
   author: string;
