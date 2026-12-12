@@ -3537,20 +3537,29 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
 
   const login = useCallback((account: UserAccount, selectedSchool?: RegisteredSchool) => {
     const isAdminAccount = Boolean(account.isAdmin && account.role === 'admin');
-    const authoritativeSchoolId =
-      !isAdminAccount && account.schoolId
-        ? account.schoolId
-        : selectedSchool?.id || account.schoolId || 'sch-01';
-    const matchedAuthSchool = REGISTERED_SCHOOLS.find((s) => s.id === authoritativeSchoolId);
-    const updatedAccount: UserAccount = {
-      ...account,
-      schoolId: authoritativeSchoolId,
-      authorizedSchoolIds:
-        account.authorizedSchoolIds?.length
-          ? account.authorizedSchoolIds
-          : [authoritativeSchoolId],
-      schoolName: matchedAuthSchool?.name || selectedSchool?.name || account.schoolName,
-    };
+    const authoritativeSchoolId = isAdminAccount
+      ? undefined
+      : account.schoolId || selectedSchool?.id || 'sch-01';
+    const matchedAuthSchool = authoritativeSchoolId
+      ? REGISTERED_SCHOOLS.find((s) => s.id === authoritativeSchoolId)
+      : undefined;
+    const updatedAccount: UserAccount = isAdminAccount
+      ? {
+          ...account,
+          schoolId: undefined,
+          authorizedSchoolIds: [],
+          schoolName: 'Institutional Directorate',
+        }
+      : {
+          ...account,
+          schoolId: authoritativeSchoolId,
+          authorizedSchoolIds: account.authorizedSchoolIds?.length
+            ? account.authorizedSchoolIds
+            : authoritativeSchoolId
+            ? [authoritativeSchoolId]
+            : [],
+          schoolName: matchedAuthSchool?.name || selectedSchool?.name || account.schoolName,
+        };
 
     if (matchedAuthSchool) {
       setCurrentSchoolState(matchedAuthSchool);
@@ -3650,6 +3659,7 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
           ? navigator.userAgent.slice(0, 300)
           : 'Shule101WebClient';
 
+      const isInstitutionalAdmin = Boolean(targetUser.isAdmin || targetUser.role === 'admin');
       const record: LegalConsentRecord = {
         receiptId: `CON-${Date.now().toString(36).toUpperCase()}-${Math.random()
           .toString(36)
@@ -3659,8 +3669,12 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
         email: cleanEmail,
         displayName: targetUser.name || cleanEmail.split('@')[0],
         role: targetUser.role,
-        schoolId: targetUser.schoolId || currentSchool?.id || 'sch-01',
-        schoolName: targetUser.schoolName || currentSchool?.name || 'Shule 101 Academy',
+        schoolId: isInstitutionalAdmin
+          ? 'institutional'
+          : targetUser.schoolId || currentSchool?.id || 'sch-01',
+        schoolName: isInstitutionalAdmin
+          ? 'Institutional Directorate'
+          : targetUser.schoolName || currentSchool?.name || 'Shule 101 Academy',
         termsVersion: LEGAL_POLICY_VERSION,
         privacyVersion: LEGAL_POLICY_VERSION,
         agreedTerms: true,
@@ -3788,7 +3802,9 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
         loadFirebaseUserProfile(fbUser)
           .then(async (account) => {
             if (!account) return;
-            const matchedSchool = REGISTERED_SCHOOLS.find((s) => s.id === account.schoolId);
+            const matchedSchool = account.isAdmin
+              ? undefined
+              : REGISTERED_SCHOOLS.find((s) => s.id === account.schoolId);
             login(account, matchedSchool);
 
             // Clear stale adminSession if signed-in Firebase user is not an admin or switched UID

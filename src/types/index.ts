@@ -137,8 +137,8 @@ export interface FirebaseUserDirectoryEntry {
   displayName: string;
   role: 'staff' | 'parent' | 'admin';
   staffDivision?: StaffDivision;
-  schoolId: string;
-  schoolName: string;
+  schoolId?: string;
+  schoolName?: string;
   emailVerified: boolean;
   accountStatus?: 'active' | 'revoked';
   revokedAtIso?: string;

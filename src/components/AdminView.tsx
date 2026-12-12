@@ -2126,7 +2126,10 @@ export const AdminView: React.FC<AdminViewProps> = ({
                           </td>
 
                           <td className="px-4 py-3">
-                            <p className="text-slate-200">{user.schoolName || 'Shule 101 Academy'}</p>
+                            <p className="text-slate-200">
+                              {user.schoolName ||
+                                (user.role === 'admin' ? 'Institutional Directorate' : 'Shule 101 Academy')}
+                            </p>
                           </td>
 
                           <td className="px-4 py-3">

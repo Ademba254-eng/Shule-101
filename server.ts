@@ -4,6 +4,13 @@ import path from 'path';
 import fs from 'fs';
 import dotenv from 'dotenv';
 import { fileURLToPath } from 'url';
+import {
+  provisionRootSuperAdmin,
+  grantAdminViaAdminSdk,
+  revokeAdminViaAdminSdk,
+  getFirebaseAdminClients,
+  isAdminSdkIamError,
+} from './server/firebaseAdmin';
 
 dotenv.config();
 
@@ -15,6 +22,7 @@ const PROJECT_ROOT = fs.existsSync(path.resolve(__dirname, 'cloudflare', 'schema
 
 const CONFIG_FILE_PATH = path.resolve(PROJECT_ROOT, '.cloudflare-config.json');
 const ROOT_ADMIN_EMAIL = 'adembadickson@gmail.com';
+const ROOT_ADMIN_UID = 'kFi7bEcoEzPsp2c9hwMTBIG58V42';
 
 type ServerAdminLevel = 'super_admin' | 'system_admin' | 'department_admin';
 type ServerPortalRole = 'directorate' | 'principal' | 'finance' | 'teacher' | 'parent';
@@ -442,21 +450,82 @@ async function resolvePrincipalFromRequest(
     return null;
   }
 
-  let primarySuperAdminEmail = ROOT_ADMIN_EMAIL;
+  // Resolve Admin SDK Firestore read if IAM is granted; fall back cleanly to caller's verified Firestore REST token
+  let succSnapFields: Record<string, any> | undefined;
+  let hasSuccessionDoc = false;
+  let adminSdkAvailable = false;
+
   try {
-    const succDoc = await fetchFirestoreDocument('admin_security/succession_config', idToken);
-    const transferredEmail = succDoc.fields?.primarySuperAdminEmail?.stringValue;
-    if (succDoc.exists && transferredEmail) {
-      primarySuperAdminEmail = transferredEmail.trim().toLowerCase();
+    const { adminDb } = getFirebaseAdminClients();
+    const succAdminSnap = await adminDb.doc('admin_security/succession_config').get();
+    adminSdkAvailable = true;
+    hasSuccessionDoc = succAdminSnap.exists;
+    if (succAdminSnap.exists) {
+      const d = succAdminSnap.data() || {};
+      succSnapFields = {
+        primarySuperAdminUid: { stringValue: String(d.primarySuperAdminUid || '') },
+        primarySuperAdminEmail: { stringValue: String(d.primarySuperAdminEmail || '') },
+      };
     }
-  } catch {
-    // Non-super-admins receive 403 on succession_config; fallback to ROOT_ADMIN_EMAIL
+  } catch (err) {
+    if (!isAdminSdkIamError(err)) {
+      adminSdkAvailable = false;
+    }
+    try {
+      const succDoc = await fetchFirestoreDocument('admin_security/succession_config', idToken);
+      hasSuccessionDoc = succDoc.exists;
+      succSnapFields = succDoc.fields;
+    } catch {
+      // Non-super-admins receive 403 on succession_config
+    }
   }
 
-  const isPrimaryOwner = claims.email === primarySuperAdminEmail;
+  const primarySuperAdminUid = succSnapFields?.primarySuperAdminUid?.stringValue?.trim() || '';
+  const primarySuperAdminEmail =
+    succSnapFields?.primarySuperAdminEmail?.stringValue?.trim().toLowerCase() || '';
 
-  // Fail-closed immediate session revocation check via /admin_revocations/{uid} & /user_directory/{uid}
-  if (!isPrimaryOwner) {
+  const isPrimaryOwner = Boolean(
+    hasSuccessionDoc &&
+      primarySuperAdminUid &&
+      claims.uid === primarySuperAdminUid &&
+      (!primarySuperAdminEmail || claims.email === primarySuperAdminEmail)
+  );
+
+  // Fail-closed immediate session & directory revocation check via /admin_revocations/{uid} & /user_directory/{uid}
+  if (adminSdkAvailable) {
+    try {
+      const { adminDb } = getFirebaseAdminClients();
+      const [revAdminSnap, dirAdminSnap] = await Promise.all([
+        adminDb.doc(`admin_revocations/${claims.uid}`).get(),
+        adminDb.doc(`user_directory/${claims.uid}`).get(),
+      ]);
+      if (revAdminSnap.exists) {
+        const revTs = revAdminSnap.data()?.revokedAt;
+        const revokedAtMs =
+          revTs && typeof revTs.toMillis === 'function' ? revTs.toMillis() : Number.MAX_SAFE_INTEGER;
+        if (claims.authTimeMs < revokedAtMs) {
+          res.status(401).json({
+            success: false,
+            error: '401 Session Revoked: Credentials were revoked after this sign-in.',
+          });
+          return null;
+        }
+      }
+      if (dirAdminSnap.exists && dirAdminSnap.data()?.accountStatus === 'revoked') {
+        res.status(403).json({
+          success: false,
+          error: '403 Forbidden: Account status is revoked.',
+        });
+        return null;
+      }
+    } catch (revErr: any) {
+      res.status(503).json({
+        success: false,
+        error: `503 Service Unavailable: Unable to verify revocation status (${revErr?.message || 'error'}).`,
+      });
+      return null;
+    }
+  } else {
     let revDoc: { exists: boolean; fields?: Record<string, any> };
     try {
       revDoc = await fetchFirestoreDocument(`admin_revocations/${claims.uid}`, idToken);
@@ -493,22 +562,43 @@ async function resolvePrincipalFromRequest(
     }
   }
 
-  // Check Directorate admin registry
+  // Check Directorate admin registry by authoritative UID (/admins/{uid})
   let adminDoc: { exists: boolean; fields?: Record<string, any> } = { exists: false };
-  try {
-    adminDoc = await fetchFirestoreDocument(`admins/${claims.uid}`, idToken);
-  } catch {
-    // Non-admin accounts receive 403 on /admins/{uid}
+  if (adminSdkAvailable) {
+    try {
+      const { adminDb } = getFirebaseAdminClients();
+      const snap = await adminDb.doc(`admins/${claims.uid}`).get();
+      if (snap.exists) {
+        const d = snap.data() || {};
+        adminDoc = {
+          exists: true,
+          fields: {
+            adminLevel: { stringValue: String(d.adminLevel || 'department_admin') },
+            departmentScope: { stringValue: String(d.departmentScope || 'operations') },
+          },
+        };
+      }
+    } catch {
+      // Fallback below if needed
+    }
+  } else {
+    try {
+      adminDoc = await fetchFirestoreDocument(`admins/${claims.uid}`, idToken);
+    } catch {
+      // Non-admin accounts receive 403 on /admins/{uid}
+    }
   }
 
   if (isPrimaryOwner || adminDoc.exists) {
     const rawLevel = adminDoc.fields?.adminLevel?.stringValue;
-    const adminLevel: ServerAdminLevel = isPrimaryOwner
+    const isEffectiveSuperAdmin =
+      isPrimaryOwner || (rawLevel === 'super_admin' && (!hasSuccessionDoc || primarySuperAdminUid === claims.uid));
+    const adminLevel: ServerAdminLevel = isEffectiveSuperAdmin
       ? 'super_admin'
-      : rawLevel === 'super_admin' || rawLevel === 'system_admin' || rawLevel === 'department_admin'
+      : rawLevel === 'system_admin' || rawLevel === 'department_admin'
       ? rawLevel
       : 'department_admin';
-    const departmentScope = isPrimaryOwner
+    const departmentScope = isEffectiveSuperAdmin
       ? 'all'
       : adminDoc.fields?.departmentScope?.stringValue || (adminLevel === 'system_admin' ? 'all' : 'operations');
 
@@ -1102,6 +1192,161 @@ export async function createApp(options?: { skipFrontend?: boolean }) {
         attemptsInWindow: entry.timestamps.length,
         maxAttempts,
       });
+    }
+  );
+
+  // Trusted initial Root Super Administrator provisioning endpoint
+  // Strictly verifies caller's Firebase ID token, requires verified email == adembadickson@gmail.com,
+  // verifies authoritative UID via Firebase Auth Admin SDK, writes /admins/{uid}, /user_directory/{uid},
+  // /admin_security/succession_config, and records an immutable /admin_audit_logs entry.
+  app.post('/api/admin/bootstrap-root', async (req: Request, res: Response) => {
+    const authHeader = String(req.headers.authorization || '');
+    const match = authHeader.match(/^Bearer\s+(.+)$/i);
+    if (!match) {
+      return res.status(401).json({
+        success: false,
+        error: '401 Unauthorized: Missing verified Firebase Bearer token.',
+      });
+    }
+
+    let claims: { uid: string; email: string; authTimeMs: number };
+    try {
+      claims = await verifyFirebaseIdToken(match[1].trim());
+    } catch (err: any) {
+      return res.status(401).json({
+        success: false,
+        error: `401 Unauthorized: ${err?.message || 'Invalid Firebase ID token'}`,
+      });
+    }
+
+    if (claims.email !== ROOT_ADMIN_EMAIL || claims.uid !== ROOT_ADMIN_UID) {
+      logBackendAdminAudit(
+        loadCloudflareConfig(),
+        {
+          uid: claims.uid,
+          email: claims.email,
+          isAdmin: false,
+          portalRole: 'parent',
+          authorizedSchoolIds: [],
+          linkedStudentIds: [],
+          authTimeMs: claims.authTimeMs,
+        },
+        'AUTH_FAILURE_403',
+        'critical',
+        '/api/admin/bootstrap-root',
+        `Unauthorized root bootstrap attempt by UID ${claims.uid} (${claims.email}).`,
+        'blocked'
+      );
+      return res.status(403).json({
+        success: false,
+        error: '403 Forbidden: Only the designated Root Super Administrator account is eligible for root provisioning.',
+      });
+    }
+
+    try {
+      const result = await provisionRootSuperAdmin({
+        callerUid: claims.uid,
+        callerEmail: claims.email,
+        source: 'api_bootstrap',
+      });
+      return res.json({
+        success: true,
+        admin: result,
+      });
+    } catch (err: any) {
+      if (isAdminSdkIamError(err)) {
+        return res.status(503).json({
+          success: false,
+          code: 'ADMIN_SDK_IAM_REQUIRED',
+          error:
+            'Firebase Admin SDK IAM permissions (roles/datastore.user and roles/firebaseauth.admin) are required on this Google Cloud project before server-side provisioning can write Firestore and verify Auth users.',
+        });
+      }
+      const msg = String(err?.message || 'Root provisioning failed.');
+      const status = msg.startsWith('403') ? 403 : 400;
+      return res.status(status).json({
+        success: false,
+        error: msg,
+      });
+    }
+  });
+
+  // Trusted Firebase Admin SDK endpoint for Super Admin registering/updating Tier-2/Tier-3 admins
+  app.post(
+    '/api/admin/admins/grant',
+    requireFirebaseAdmin(['super_admin']),
+    async (req: Request, res: Response) => {
+      const actor = res.locals.verifiedAdmin as VerifiedAdminContext;
+      const { uid, email, displayName, title, adminLevel, departmentScope } = req.body || {};
+      const resolvedLevel = adminLevel === 'department_admin' ? 'department_admin' : 'system_admin';
+      if (adminLevel === 'super_admin') {
+        return res.status(403).json({
+          success: false,
+          error: '403 Forbidden: Super Administrator transfer can only occur through designated succession.',
+        });
+      }
+
+      try {
+        const result = await grantAdminViaAdminSdk({
+          callerUid: actor.uid,
+          callerEmail: actor.email,
+          targetUid: typeof uid === 'string' ? uid : undefined,
+          targetEmail: typeof email === 'string' ? email : undefined,
+          displayName: typeof displayName === 'string' ? displayName : undefined,
+          title: typeof title === 'string' ? title : undefined,
+          adminLevel: resolvedLevel,
+          departmentScope,
+        });
+        return res.json({ success: true, admin: result });
+      } catch (err: any) {
+        if (isAdminSdkIamError(err)) {
+          return res.status(503).json({
+            success: false,
+            code: 'ADMIN_SDK_IAM_REQUIRED',
+            error:
+              'Firebase Admin SDK IAM permissions (roles/datastore.user and roles/firebaseauth.admin) are required.',
+          });
+        }
+        const msg = String(err?.message || 'Admin provisioning failed.');
+        const status = msg.startsWith('403') ? 403 : msg.startsWith('400') ? 400 : 500;
+        return res.status(status).json({ success: false, error: msg });
+      }
+    }
+  );
+
+  // Trusted Firebase Admin SDK endpoint for Super Admin revoking Tier-2/Tier-3 admins (and revoking Auth refresh tokens)
+  app.post(
+    '/api/admin/admins/revoke',
+    requireFirebaseAdmin(['super_admin']),
+    async (req: Request, res: Response) => {
+      const actor = res.locals.verifiedAdmin as VerifiedAdminContext;
+      const { uid, reason, notes } = req.body || {};
+      if (typeof uid !== 'string' || !uid.trim()) {
+        return res.status(400).json({ success: false, error: 'Target administrator UID is required.' });
+      }
+
+      try {
+        const result = await revokeAdminViaAdminSdk({
+          callerUid: actor.uid,
+          callerEmail: actor.email,
+          targetUid: uid,
+          reason: typeof reason === 'string' && reason.trim() ? reason : 'Administrative revocation',
+          notes: typeof notes === 'string' ? notes : undefined,
+        });
+        return res.json({ success: true, ...result });
+      } catch (err: any) {
+        if (isAdminSdkIamError(err)) {
+          return res.status(503).json({
+            success: false,
+            code: 'ADMIN_SDK_IAM_REQUIRED',
+            error:
+              'Firebase Admin SDK IAM permissions (roles/datastore.user and roles/firebaseauth.admin) are required.',
+          });
+        }
+        const msg = String(err?.message || 'Admin revocation failed.');
+        const status = msg.startsWith('403') ? 403 : msg.startsWith('400') ? 400 : 500;
+        return res.status(status).json({ success: false, error: msg });
+      }
     }
   );
 

@@ -105,6 +105,8 @@ export const TwoFactorAuthModal: React.FC<TwoFactorAuthModalProps> = ({
         setErrorMessage(
           check.revokedSessionBlocked
             ? 'Your administrator credentials or active session were revoked by the Super Administrator. Sign in fresh only if re-authorized.'
+            : check.provisioningError
+            ? check.provisioningError
             : `403 Forbidden: Account ${fbUser.email || fbUser.uid} has not been added to the Admin Registry (/admins). Only administrators added and approved by the Super Administrator can access the Admin Portal.`
         );
         logSecurityEvent({
@@ -209,7 +211,7 @@ export const TwoFactorAuthModal: React.FC<TwoFactorAuthModalProps> = ({
     try {
       await signInWithFirebaseEmail(cleanEmail, signInPassword, {
         role: 'staff',
-        staffDivision: 'principal',
+        staffDivision: 'teacher',
         schoolId: currentSchool?.id || 'sch-01',
         schoolName: currentSchool?.name || 'Shule 101 Academy',
       });
@@ -229,7 +231,7 @@ export const TwoFactorAuthModal: React.FC<TwoFactorAuthModalProps> = ({
     try {
       await signInWithFirebaseGoogle({
         role: 'staff',
-        staffDivision: 'principal',
+        staffDivision: 'teacher',
         schoolId: currentSchool?.id || 'sch-01',
         schoolName: currentSchool?.name || 'Shule 101 Academy',
       });

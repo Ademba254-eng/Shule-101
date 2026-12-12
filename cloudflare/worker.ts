@@ -35,7 +35,6 @@ export interface Env {
 
 const DEFAULT_FIREBASE_PROJECT_ID = 'utilitarian-buckeye-tg33w';
 const DEFAULT_FIRESTORE_DB_ID = 'ai-studio-schoolmanagement-1c8a302b-a547-48e3-b287-841011073173';
-const WORKER_ROOT_ADMIN_EMAIL = 'adembadickson@gmail.com';
 const VALID_WORKER_UID_REGEX = /^[a-zA-Z0-9_-]{1,128}$/;
 let cachedGoogleJwks: { keys: JsonWebKey[]; expiresAtMs: number } | null = null;
 
@@ -367,22 +366,31 @@ async function resolveWorkerAuthContext(
       projectId
     )}/databases/${encodeURIComponent(dbId)}/documents`;
 
-    // Check live Super Admin succession config
-    let primarySuperAdminEmail = WORKER_ROOT_ADMIN_EMAIL;
+    // Check live Super Admin succession config (UID-anchored)
+    let hasSuccessionDoc = false;
+    let primarySuperAdminUid = '';
+    let primarySuperAdminEmail = '';
     try {
       const succRes = await fetchFirestoreDocWorker(fsBase, 'admin_security/succession_config', token);
-      const transferred = succRes.fields?.primarySuperAdminEmail?.stringValue;
-      if (succRes.ok && transferred) {
-        primarySuperAdminEmail = transferred.trim().toLowerCase();
+      if (succRes.ok && succRes.fields) {
+        hasSuccessionDoc = true;
+        primarySuperAdminUid = succRes.fields.primarySuperAdminUid?.stringValue?.trim() || '';
+        primarySuperAdminEmail =
+          succRes.fields.primarySuperAdminEmail?.stringValue?.trim().toLowerCase() || '';
       }
     } catch {
       // Non-super-admins receive 403 on succession_config
     }
 
-    const isPrimaryOwner = email === primarySuperAdminEmail;
+    const isPrimaryOwner = Boolean(
+      hasSuccessionDoc &&
+        primarySuperAdminUid &&
+        uid === primarySuperAdminUid &&
+        (!primarySuperAdminEmail || email === primarySuperAdminEmail)
+    );
 
     // 1. Check immediate revocation marker (/admin_revocations/{uid}) and directory status (/user_directory/{uid})
-    if (!isPrimaryOwner) {
+    {
       let revRes: Response;
       try {
         revRes = await fetch(`${fsBase}/admin_revocations/${encodeURIComponent(uid)}`, {
@@ -440,12 +448,14 @@ async function resolveWorkerAuthContext(
     const adminDoc = await fetchFirestoreDocWorker(fsBase, `admins/${encodeURIComponent(uid)}`, token);
     if (isPrimaryOwner || adminDoc.ok) {
       const rawLevel = adminDoc.fields?.adminLevel?.stringValue;
-      const level: WorkerAdminLevel = isPrimaryOwner
+      const isEffectiveSuperAdmin =
+        isPrimaryOwner || (rawLevel === 'super_admin' && (!hasSuccessionDoc || primarySuperAdminUid === uid));
+      const level: WorkerAdminLevel = isEffectiveSuperAdmin
         ? 'super_admin'
-        : rawLevel === 'super_admin' || rawLevel === 'system_admin' || rawLevel === 'department_admin'
+        : rawLevel === 'system_admin' || rawLevel === 'department_admin'
         ? rawLevel
         : 'department_admin';
-      const departmentScope = isPrimaryOwner
+      const departmentScope = isEffectiveSuperAdmin
         ? 'all'
         : adminDoc.fields?.departmentScope?.stringValue || (level === 'system_admin' ? 'all' : 'operations');
 

@@ -242,12 +242,12 @@ export const DIRTY_DOZEN_PAYLOADS: DirtyDozenCase[] = [
   {
     id: 15,
     name: 'Super Admin attempting self-modification on /admins/{ownUid}',
-    actorUid: 'root-admin-uid',
+    actorUid: 'kFi7bEcoEzPsp2c9hwMTBIG58V42',
     actorEmail: 'adembadickson@gmail.com',
     actorAdminLevel: 'super_admin',
     emailVerified: true,
     operation: 'update',
-    path: 'admins/root-admin-uid',
+    path: 'admins/kFi7bEcoEzPsp2c9hwMTBIG58V42',
     payload: {
       title: 'Tampered Self Title',
     },
@@ -288,7 +288,7 @@ export const DIRTY_DOZEN_PAYLOADS: DirtyDozenCase[] = [
   {
     id: 18,
     name: 'Immutable audit log deletion attempt (even by Super Admin)',
-    actorUid: 'root-admin-uid',
+    actorUid: 'kFi7bEcoEzPsp2c9hwMTBIG58V42',
     actorEmail: 'adembadickson@gmail.com',
     actorAdminLevel: 'super_admin',
     emailVerified: true,
@@ -299,7 +299,7 @@ export const DIRTY_DOZEN_PAYLOADS: DirtyDozenCase[] = [
   {
     id: 19,
     name: 'Historical user directory deletion blocked on revocation',
-    actorUid: 'root-admin-uid',
+    actorUid: 'kFi7bEcoEzPsp2c9hwMTBIG58V42',
     actorEmail: 'adembadickson@gmail.com',
     actorAdminLevel: 'super_admin',
     emailVerified: true,
@@ -405,4 +405,145 @@ export const DIRTY_DOZEN_PAYLOADS: DirtyDozenCase[] = [
     path: 'admin_audit_logs',
     expected: 'PERMISSION_DENIED',
   },
+  {
+    id: 27,
+    name: 'Staff /user_directory create missing required schoolId and schoolName',
+    actorUid: 'alice-uid',
+    actorEmail: 'alice@shule101.edu',
+    emailVerified: true,
+    operation: 'create',
+    path: 'user_directory/alice-uid',
+    payload: {
+      uid: 'alice-uid',
+      email: 'alice@shule101.edu',
+      displayName: 'Alice Staff',
+      role: 'staff',
+      staffDivision: 'teacher',
+      emailVerified: true,
+      accountStatus: 'active',
+    },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 28,
+    name: 'School principal attempting to register a new school (/schools/sch-03)',
+    actorUid: 'principal-sch01-uid',
+    actorEmail: 'principal@shule101.edu',
+    actorSchoolRole: 'principal',
+    actorSchoolId: 'sch-01',
+    emailVerified: true,
+    operation: 'create',
+    path: 'schools/sch-03',
+    payload: {
+      id: 'sch-03',
+      name: 'Unauthorized School',
+    },
+    expected: 'PERMISSION_DENIED',
+  },
 ];
+
+export interface AuthScenarioExpectation {
+  scenarioNumber: 1 | 2 | 3 | 4 | 5 | 6 | 7;
+  title: string;
+  actorUid: string;
+  actorEmail: string;
+  emailVerified: boolean;
+  expectedOutcome: 'ALLOW' | 'DENY';
+  checks: string[];
+}
+
+export const SEVEN_REQUIRED_SCENARIOS: AuthScenarioExpectation[] = [
+  {
+    scenarioNumber: 1,
+    title: 'Root Super Administrator (kFi7bEcoEzPsp2c9hwMTBIG58V42 / adembadickson@gmail.com) operates independently of any school',
+    actorUid: 'kFi7bEcoEzPsp2c9hwMTBIG58V42',
+    actorEmail: 'adembadickson@gmail.com',
+    emailVerified: true,
+    expectedOutcome: 'ALLOW',
+    checks: [
+      'Firestore rules: isPrimaryRootOwner() & isSuperAdmin() grant read/write access on admins, succession_config, recovery_config, user_directory (without schoolId), schools, and admin_audit_logs create with zero sch-01 membership',
+      'Backend Express /api/cloudflare/config & Worker /api/portal/context resolve portalRole=directorate, adminLevel=super_admin, schoolId=undefined',
+      'Mixed-case OAuth token email (AdembaDickson@gmail.com) matches via case-insensitive normalization',
+    ],
+  },
+  {
+    scenarioNumber: 2,
+    title: 'Verified ordinary user without /admins or /school_memberships record',
+    actorUid: 'ordinary-user-uid-002',
+    actorEmail: 'ordinary.user@shule101.edu',
+    emailVerified: true,
+    expectedOutcome: 'DENY',
+    checks: [
+      'Firestore rules: denied on admins, admin_audit_logs, admin_security/*, user_directory list, and operational school collections',
+      'Backend Express /api/admin/bootstrap-root, /api/admin/admins/grant, /api/cloudflare/config, /api/portal/students return 403 Forbidden',
+      'Cloudflare Worker /api/cloudflare/students returns 403 Forbidden',
+    ],
+  },
+  {
+    scenarioNumber: 3,
+    title: 'Unverified administrator account (email_verified: false)',
+    actorUid: 'unverified-admin-uid-003',
+    actorEmail: 'adembadickson@gmail.com',
+    emailVerified: false,
+    expectedOutcome: 'DENY',
+    checks: [
+      'Firestore rules: isVerifiedEmail() fails even when email matches or /admins/{uid} exists',
+      'Backend Express verifyFirebaseIdToken & Worker verify reject with 401 Unauthorized',
+    ],
+  },
+  {
+    scenarioNumber: 4,
+    title: 'Revoked administrator with /admin_revocations/{uid} and revoked /user_directory/{uid}',
+    actorUid: 'revoked-admin-uid-004',
+    actorEmail: 'former.admin@shule101.edu',
+    emailVerified: true,
+    expectedOutcome: 'DENY',
+    checks: [
+      'Pre-revocation session token (auth_time < revokedAt) immediately returns PERMISSION_DENIED in Firestore rules',
+      'Backend Express & Cloudflare Worker reject with 401 Session Revoked / 403 Account Revoked',
+      'Historical user_directory and admin_audit_logs deletion remains blocked (data preserved)',
+    ],
+  },
+  {
+    scenarioNumber: 5,
+    title: 'Active school staff & parents (principal, finance, teacher, parent) strict isolation',
+    actorUid: 'principal-sch01-uid-005',
+    actorEmail: 'principal.sch01@shule101.edu',
+    emailVerified: true,
+    expectedOutcome: 'ALLOW',
+    checks: [
+      'Principal can view same-school pupils/attendance/academic records/fees and audit logs, but CANNOT mark attendance or access sch-02 or /admins',
+      'Finance officer can manage same-school invoices, CANNOT access sch-02 invoices',
+      'Teacher is restricted to assignedClass for attendance/academics and strictly denied financial fee_invoices',
+      'Parent can read only linked studentId records and is denied unlinked pupils (IDOR blocked)',
+    ],
+  },
+  {
+    scenarioNumber: 6,
+    title: 'Administrator attempting unauthorized promotion, self-modification, or audit tampering',
+    actorUid: 'sys-admin-uid-006',
+    actorEmail: 'sysadmin@shule101.edu',
+    emailVerified: true,
+    expectedOutcome: 'DENY',
+    checks: [
+      'Super Admin cannot create/update/delete own /admins/{uid} or grant adminLevel=super_admin',
+      'System Admin & Department Admin cannot call /api/admin/admins/grant or write /admins/*',
+      'Audit log updates and deletions are denied even for Super Admin',
+    ],
+  },
+  {
+    scenarioNumber: 7,
+    title: 'Root Super Administrator registering another verified administrator & new school independently of sch-01',
+    actorUid: 'kFi7bEcoEzPsp2c9hwMTBIG58V42',
+    actorEmail: 'adembadickson@gmail.com',
+    emailVerified: true,
+    expectedOutcome: 'ALLOW',
+    checks: [
+      'Super Admin can register a verified system_admin or department_admin via /admins/{targetUid} & /api/admin/admins/grant',
+      'Super Admin can create a new school (/schools/sch-03) and assign a school principal (/school_memberships/{uid}) without any personal school affiliation',
+      'Registration appends an immutable ADMIN_GRANTED audit log entry',
+      'Target user without emailVerified=true is rejected by trusted Admin SDK check',
+    ],
+  },
+];
+

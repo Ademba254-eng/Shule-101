@@ -53,31 +53,65 @@ service cloud.firestore {
       );
     }
 
+    function matchesCallerEmail(emailField) {
+      return ('email' in request.auth.token)
+        && request.auth.token.email is string
+        && emailField is string
+        && emailField.lower() == request.auth.token.email.lower();
+    }
+
+    function isDesignatedInitialRoot() {
+      return isVerifiedEmail()
+        && isNotRevokedUser()
+        && request.auth.uid == 'kFi7bEcoEzPsp2c9hwMTBIG58V42'
+        && ('email' in request.auth.token)
+        && request.auth.token.email is string
+        && request.auth.token.email.lower() == 'adembadickson@gmail.com'
+        && !exists(/databases/$(database)/documents/admin_security/succession_config);
+    }
+
     function isPrimaryRootOwner() {
-      return isVerifiedEmail() && (
-        exists(/databases/$(database)/documents/admin_security/succession_config)
-          ? get(/databases/$(database)/documents/admin_security/succession_config).data.primarySuperAdminEmail == request.auth.token.email
-          : request.auth.token.email == 'adembadickson@gmail.com'
-      );
+      return isVerifiedEmail()
+        && isNotRevokedUser()
+        && ('email' in request.auth.token)
+        && request.auth.token.email is string
+        && (
+          isDesignatedInitialRoot() ||
+          (
+            exists(/databases/$(database)/documents/admin_security/succession_config)
+            && get(/databases/$(database)/documents/admin_security/succession_config).data.primarySuperAdminUid == request.auth.uid
+            && get(/databases/$(database)/documents/admin_security/succession_config).data.primarySuperAdminEmail.lower() == request.auth.token.email.lower()
+          )
+        );
     }
 
     // Three-Tier Administrative Role Helpers
     function isSuperAdmin() {
-      return isVerifiedEmail() && (
+      return isVerifiedEmail() && isNotRevokedUser() && (
         isPrimaryRootOwner() ||
-        (hasAdminDoc() && ('adminLevel' in adminDoc()) && adminDoc().adminLevel == 'super_admin' && isNotRevokedSession())
+        (
+          hasAdminDoc()
+          && ('adminLevel' in adminDoc())
+          && adminDoc().adminLevel == 'super_admin'
+          && (
+            !exists(/databases/$(database)/documents/admin_security/succession_config) ||
+            get(/databases/$(database)/documents/admin_security/succession_config).data.primarySuperAdminUid == request.auth.uid
+          )
+        )
       );
     }
 
     function isSystemAdmin() {
-      return hasAdminDoc()
-        && isNotRevokedSession()
+      return !isPrimaryRootOwner()
+        && hasAdminDoc()
+        && isNotRevokedUser()
         && (!('adminLevel' in adminDoc()) || adminDoc().adminLevel == 'system_admin');
     }
 
     function isDepartmentAdmin() {
-      return hasAdminDoc()
-        && isNotRevokedSession()
+      return !isPrimaryRootOwner()
+        && hasAdminDoc()
+        && isNotRevokedUser()
         && ('adminLevel' in adminDoc())
         && adminDoc().adminLevel == 'department_admin';
     }
@@ -258,8 +292,6 @@ service cloud.firestore {
           'email',
           'displayName',
           'role',
-          'schoolId',
-          'schoolName',
           'emailVerified',
           'updatedAt'
         ])
@@ -298,11 +330,16 @@ service cloud.firestore {
             data.staffDivision == 'admin'
           )
         ))
-        && data.schoolId is string
-        && data.schoolId.size() >= 1 && data.schoolId.size() <= 64
-        && isValidId(data.schoolId)
-        && data.schoolName is string
-        && data.schoolName.size() >= 1 && data.schoolName.size() <= 140
+        && (data.role == 'admin' || (('schoolId' in data) && ('schoolName' in data)))
+        && (!('schoolId' in data) || (
+          data.schoolId is string
+          && data.schoolId.size() >= 1 && data.schoolId.size() <= 64
+          && isValidId(data.schoolId)
+        ))
+        && (!('schoolName' in data) || (
+          data.schoolName is string
+          && data.schoolName.size() >= 1 && data.schoolName.size() <= 140
+        ))
         && data.emailVerified is bool
         && (!('accountStatus' in data) || (data.accountStatus is string && (data.accountStatus == 'active' || data.accountStatus == 'revoked')))
         && (!('revokedAt' in data) || data.revokedAt is timestamp)
@@ -1056,13 +1093,18 @@ service cloud.firestore {
 
     // Verified Parent-to-Student Links (Document ID must equal "<parentUid>_<studentId>")
     match /parent_student_links/{linkId} {
-      allow get, list: if isValidId(linkId) && (
+      allow get: if isValidId(linkId) && (
         isSuperOrSystemAdmin() ||
         hasDeptScope('operations') ||
         isPrincipalForSchool(resource.data.schoolId) ||
         isFinanceForSchool(resource.data.schoolId) ||
         (isVerifiedEmail() && isNotRevokedUser() && resource.data.parentUid == request.auth.uid)
       );
+      allow list: if isSuperOrSystemAdmin()
+        || hasDeptScope('operations')
+        || isPrincipalForSchool(resource.data.schoolId)
+        || isFinanceForSchool(resource.data.schoolId)
+        || (isVerifiedEmail() && isNotRevokedUser() && resource.data.parentUid == request.auth.uid);
       allow create: if isValidId(linkId)
         && isValidParentStudentLink(incoming(), linkId)
         && linkId == incoming().parentUid + '_' + incoming().studentId
@@ -1092,7 +1134,8 @@ service cloud.firestore {
 
     // Registered Schools Registry (Scoped per School Membership or Directorate)
     match /schools/{schoolId} {
-      allow get, list: if isValidId(schoolId) && (isAnyAdmin() || hasSchoolAccess(schoolId));
+      allow get: if isValidId(schoolId) && (isAnyAdmin() || hasSchoolAccess(schoolId));
+      allow list: if isAnyAdmin() || hasSchoolAccess(resource.data.id);
       allow create, update: if isValidId(schoolId)
         && isValidSchoolRecord(incoming(), schoolId)
         && incoming().updatedAt == request.time
@@ -1102,7 +1145,7 @@ service cloud.firestore {
 
     // Pupils / Student Records (School + AssignedClass + Verified Parent Ownership Isolation)
     match /students/{studentId} {
-      allow get, list: if isValidId(studentId) && (
+      allow get: if isValidId(studentId) && (
         isSuperOrSystemAdmin() ||
         hasDeptScope('academics') ||
         hasDeptScope('operations') ||
@@ -1112,6 +1155,14 @@ service cloud.firestore {
         isTeacherForClass(resource.data.schoolId, resource.data.classSection) ||
         hasActiveParentLink(studentId, resource.data.schoolId)
       );
+      allow list: if isSuperOrSystemAdmin()
+        || hasDeptScope('academics')
+        || hasDeptScope('operations')
+        || hasDeptScope('finance')
+        || isPrincipalForSchool(resource.data.schoolId)
+        || isFinanceForSchool(resource.data.schoolId)
+        || isTeacherForClass(resource.data.schoolId, resource.data.classSection)
+        || hasActiveParentLink(resource.data.id, resource.data.schoolId);
       allow create: if isValidId(studentId)
         && isValidStudentRecord(incoming(), studentId)
         && incoming().createdAt == request.time
@@ -1137,7 +1188,7 @@ service cloud.firestore {
 
     // Daily Attendance Entries (Class-scoped for Teachers; Child-scoped for Parents; School-scoped for Principals)
     match /attendance/{entryId} {
-      allow get, list: if isValidId(entryId) && (
+      allow get: if isValidId(entryId) && (
         isSuperOrSystemAdmin() ||
         hasDeptScope('academics') ||
         hasDeptScope('operations') ||
@@ -1145,6 +1196,12 @@ service cloud.firestore {
         isTeacherForClass(resource.data.schoolId, resource.data.classSection) ||
         hasActiveParentLink(resource.data.studentId, resource.data.schoolId)
       );
+      allow list: if isSuperOrSystemAdmin()
+        || hasDeptScope('academics')
+        || hasDeptScope('operations')
+        || isPrincipalForSchool(resource.data.schoolId)
+        || isTeacherForClass(resource.data.schoolId, resource.data.classSection)
+        || hasActiveParentLink(resource.data.studentId, resource.data.schoolId);
       allow create: if isValidId(entryId)
         && isValidAttendanceRecord(incoming(), entryId)
         && incoming().markedByUid == request.auth.uid
@@ -1169,13 +1226,18 @@ service cloud.firestore {
 
     // Academic Performance & CBC Grades (Strictly School + Assigned Class or Linked Parent)
     match /academic_records/{recordId} {
-      allow get, list: if isValidId(recordId) && (
+      allow get: if isValidId(recordId) && (
         isSuperOrSystemAdmin() ||
         hasDeptScope('academics') ||
         isPrincipalForSchool(resource.data.schoolId) ||
         isTeacherForClass(resource.data.schoolId, resource.data.classSection) ||
         hasActiveParentLink(resource.data.studentId, resource.data.schoolId)
       );
+      allow list: if isSuperOrSystemAdmin()
+        || hasDeptScope('academics')
+        || isPrincipalForSchool(resource.data.schoolId)
+        || isTeacherForClass(resource.data.schoolId, resource.data.classSection)
+        || hasActiveParentLink(resource.data.studentId, resource.data.schoolId);
       allow create: if isValidId(recordId)
         && isValidAcademicRecord(incoming(), recordId)
         && incoming().updatedByUid == request.auth.uid
@@ -1202,13 +1264,18 @@ service cloud.firestore {
 
     // Financial Fee Invoices (EXPLICITLY DENIED TO TEACHERS; School-Scoped Finance/Principal + Linked Parents)
     match /fee_invoices/{invoiceId} {
-      allow get, list: if isValidId(invoiceId) && (
+      allow get: if isValidId(invoiceId) && (
         isSuperOrSystemAdmin() ||
         hasDeptScope('finance') ||
         isPrincipalForSchool(resource.data.schoolId) ||
         isFinanceForSchool(resource.data.schoolId) ||
         hasActiveParentLink(resource.data.studentId, resource.data.schoolId)
       );
+      allow list: if isSuperOrSystemAdmin()
+        || hasDeptScope('finance')
+        || isPrincipalForSchool(resource.data.schoolId)
+        || isFinanceForSchool(resource.data.schoolId)
+        || hasActiveParentLink(resource.data.studentId, resource.data.schoolId);
       allow create: if isValidId(invoiceId)
         && isValidFeeInvoiceRecord(incoming(), invoiceId)
         && incoming().createdAt == request.time
@@ -1235,13 +1302,18 @@ service cloud.firestore {
 
     // Scoped Direct Communication Threads (Excludes 'fees' threads from Teachers)
     match /message_threads/{threadId} {
-      allow get, list: if isValidId(threadId) && (
+      allow get: if isValidId(threadId) && (
         isSuperOrSystemAdmin() ||
         isPrincipalForSchool(resource.data.schoolId) ||
         (isFinanceForSchool(resource.data.schoolId) && resource.data.category == 'fees') ||
         (isTeacherForClass(resource.data.schoolId, resource.data.classSection) && resource.data.category != 'fees') ||
         hasActiveParentLink(resource.data.studentId, resource.data.schoolId)
       );
+      allow list: if isSuperOrSystemAdmin()
+        || isPrincipalForSchool(resource.data.schoolId)
+        || (isFinanceForSchool(resource.data.schoolId) && resource.data.category == 'fees')
+        || (isTeacherForClass(resource.data.schoolId, resource.data.classSection) && resource.data.category != 'fees')
+        || hasActiveParentLink(resource.data.studentId, resource.data.schoolId);
       allow create: if isValidId(threadId)
         && isValidMessageThread(incoming(), threadId)
         && incoming().createdAt == request.time
@@ -1272,10 +1344,11 @@ service cloud.firestore {
 
     // School Announcements (Strictly Scoped to Authorized School Members or Linked Parents)
     match /announcements/{annId} {
-      allow get, list: if isValidId(annId) && (
+      allow get: if isValidId(annId) && (
         isAnyAdmin() ||
         hasSchoolAccess(resource.data.schoolId)
       );
+      allow list: if isAnyAdmin() || hasSchoolAccess(resource.data.schoolId);
       allow create, update: if isValidId(annId)
         && isValidAnnouncement(incoming(), annId)
         && incoming().authorUid == request.auth.uid
@@ -1289,13 +1362,28 @@ service cloud.firestore {
       allow get: if isValidId(userId) && (isAnyAdmin() || (isVerifiedEmail() && isOwner(userId)));
       allow list: if isAnyAdmin();
       allow create: if isValidId(userId)
-        && isSuperAdmin()
-        && userId != request.auth.uid
+        && isSignedIn()
         && isValidAdminRecord(incoming(), userId)
-        && (incoming().adminLevel == 'system_admin' || incoming().adminLevel == 'department_admin')
         && incoming().grantedByUid == request.auth.uid
-        && incoming().grantedByEmail == request.auth.token.email
-        && incoming().grantedAt == request.time;
+        && matchesCallerEmail(incoming().grantedByEmail)
+        && incoming().grantedAt == request.time
+        && isSuperAdmin()
+        && (
+          (
+            userId != request.auth.uid
+            && (incoming().adminLevel == 'system_admin' || incoming().adminLevel == 'department_admin')
+          ) ||
+          (
+            isPrimaryRootOwner()
+            && userId == request.auth.uid
+            && request.auth.uid == 'kFi7bEcoEzPsp2c9hwMTBIG58V42'
+            && matchesCallerEmail(incoming().email)
+            && incoming().email.lower() == 'adembadickson@gmail.com'
+            && incoming().adminLevel == 'super_admin'
+            && (!('departmentScope' in incoming()) || incoming().departmentScope == 'all')
+            && existsAfter(/databases/$(database)/documents/admin_security/succession_config)
+          )
+        );
       allow update: if isValidId(userId)
         && isSuperAdmin()
         && userId != request.auth.uid
@@ -1328,7 +1416,7 @@ service cloud.firestore {
         && userId != request.auth.uid
         && isValidAdminRevocation(incoming(), userId)
         && incoming().revokedByUid == request.auth.uid
-        && incoming().revokedByEmail == request.auth.token.email
+        && matchesCallerEmail(incoming().revokedByEmail)
         && incoming().revokedAt == request.time;
       allow delete: if isValidId(userId) && isSuperAdmin() && userId != request.auth.uid;
     }
@@ -1358,7 +1446,7 @@ service cloud.firestore {
           && isSuperAdmin()
           && isValidRecoveryConfig(incoming())
           && incoming().rotatedByUid == request.auth.uid
-          && incoming().rotatedByEmail == request.auth.token.email
+          && matchesCallerEmail(incoming().rotatedByEmail)
           && incoming().rotatedAt == request.time
         ) ||
         (
@@ -1371,7 +1459,7 @@ service cloud.firestore {
           )
           && isValidRecoveryLockout(incoming())
           && incoming().lastAttemptByUid == request.auth.uid
-          && incoming().lastAttemptByEmail == request.auth.token.email
+          && matchesCallerEmail(incoming().lastAttemptByEmail)
           && incoming().lastAttemptAt == request.time
         ) ||
         (
@@ -1380,6 +1468,9 @@ service cloud.firestore {
           && isValidSuccessionConfig(incoming())
           && incoming().updatedByUid == request.auth.uid
           && incoming().updatedAt == request.time
+          && incoming().primarySuperAdminUid == request.auth.uid
+          && matchesCallerEmail(incoming().primarySuperAdminEmail)
+          && (!('claimedViaSuccession' in incoming()) || incoming().claimedViaSuccession == false)
         )
       );
       allow update: if isValidId(docId) && (
@@ -1388,7 +1479,7 @@ service cloud.firestore {
           && isSuperAdmin()
           && isValidRecoveryConfig(incoming())
           && incoming().rotatedByUid == request.auth.uid
-          && incoming().rotatedByEmail == request.auth.token.email
+          && matchesCallerEmail(incoming().rotatedByEmail)
           && incoming().rotatedAt == request.time
         ) ||
         (
@@ -1401,7 +1492,7 @@ service cloud.firestore {
           )
           && isValidRecoveryLockout(incoming())
           && incoming().lastAttemptByUid == request.auth.uid
-          && incoming().lastAttemptByEmail == request.auth.token.email
+          && matchesCallerEmail(incoming().lastAttemptByEmail)
           && incoming().lastAttemptAt == request.time
         ) ||
         (
@@ -1416,7 +1507,7 @@ service cloud.firestore {
               && existing().designatedSuccessorUid == request.auth.uid
               && existing().successionEnabled == true
               && incoming().primarySuperAdminUid == request.auth.uid
-              && incoming().primarySuperAdminEmail == request.auth.token.email
+              && matchesCallerEmail(incoming().primarySuperAdminEmail)
               && incoming().claimedViaSuccession == true
             )
           )
@@ -1433,7 +1524,7 @@ service cloud.firestore {
         && isAnyAdmin()
         && isValidAdminAuditLog(incoming(), logId)
         && incoming().actorUid == request.auth.uid
-        && incoming().actorEmail == request.auth.token.email
+        && matchesCallerEmail(incoming().actorEmail)
         && incoming().createdAt == request.time;
       allow update, delete: if false;
     }

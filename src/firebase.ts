@@ -53,6 +53,7 @@ import {
 import { LEGAL_CONSENT_DOC_ID, LEGAL_POLICY_VERSION } from './data/legalPolicies';
 
 export const ROOT_ADMIN_EMAIL = 'adembadickson@gmail.com';
+export const ROOT_ADMIN_UID = 'kFi7bEcoEzPsp2c9hwMTBIG58V42';
 const PBKDF2_ITERATIONS = 120000;
 const MAX_RECOVERY_ATTEMPTS = 5;
 const LOCKOUT_DURATION_MS = 15 * 60 * 1000;
@@ -229,8 +230,8 @@ function buildUserDirectoryPayload(params: {
   displayName: string;
   role: 'staff' | 'parent' | 'admin';
   staffDivision?: StaffDivision;
-  schoolId: string;
-  schoolName: string;
+  schoolId?: string;
+  schoolName?: string;
   emailVerified: boolean;
   allowElevatedFields?: boolean;
 }) {
@@ -248,12 +249,22 @@ function buildUserDirectoryPayload(params: {
     email: clampString(params.email.toLowerCase(), 254) || `${params.uid}@shule101.edu`,
     displayName: clampString(params.displayName, 120) || 'Shule 101 User',
     role: safeRole,
-    schoolId: sanitizeId(params.schoolId, 'sch-01', 64),
-    schoolName: clampString(params.schoolName, 140) || 'Shule 101 Academy',
     emailVerified: Boolean(params.emailVerified),
     accountStatus: 'active',
     updatedAt: serverTimestamp(),
   };
+
+  if (safeRole === 'admin') {
+    const cleanSchoolId = sanitizeId(params.schoolId, '', 64);
+    const cleanSchoolName = clampString(params.schoolName, 140);
+    if (cleanSchoolId && cleanSchoolId !== 'sch-01' && cleanSchoolName) {
+      payload.schoolId = cleanSchoolId;
+      payload.schoolName = cleanSchoolName;
+    }
+  } else {
+    payload.schoolId = sanitizeId(params.schoolId, 'sch-01', 64);
+    payload.schoolName = clampString(params.schoolName, 140) || 'Shule 101 Academy';
+  }
 
   if (safeRole === 'staff' || safeRole === 'admin') {
     payload.staffDivision = params.allowElevatedFields
@@ -306,7 +317,8 @@ function toUserAccount(
   isAdminFlag?: boolean,
   membershipData?: Record<string, unknown> | null,
   linkedStudentIds?: string[],
-  accountStatus: 'active' | 'revoked' = 'active'
+  accountStatus: 'active' | 'revoked' = 'active',
+  adminRecord?: FirebaseAdminRecord | null
 ): UserAccount {
   const memberRole = membershipData?.role as string | undefined;
   const roleVal: 'staff' | 'parent' | 'admin' = isAdminFlag
@@ -338,17 +350,24 @@ function toUserAccount(
           undefined)
       : undefined;
 
-  const schoolIdVal =
-    (membershipData?.schoolId as string | undefined) ||
-    (publicData?.schoolId as string | undefined) ||
-    fallback?.schoolId ||
-    'sch-01';
-  const authorizedSchoolIds = Array.isArray(membershipData?.authorizedSchoolIds)
+  const schoolIdVal = isAdminFlag
+    ? undefined
+    : (membershipData?.schoolId as string | undefined) ||
+      (publicData?.schoolId as string | undefined) ||
+      fallback?.schoolId ||
+      'sch-01';
+  const authorizedSchoolIds = isAdminFlag
+    ? []
+    : Array.isArray(membershipData?.authorizedSchoolIds)
     ? (membershipData.authorizedSchoolIds as unknown[]).map((s) => String(s)).filter(Boolean)
-    : [schoolIdVal];
-  const schoolNameVal =
-    (publicData?.schoolName as string | undefined) || fallback?.schoolName || 'Shule 101 Academy';
+    : schoolIdVal
+    ? [schoolIdVal]
+    : [];
+  const schoolNameVal = isAdminFlag
+    ? 'Institutional Directorate'
+    : (publicData?.schoolName as string | undefined) || fallback?.schoolName || 'Shule 101 Academy';
   const nameVal =
+    adminRecord?.displayName ||
     (publicData?.displayName as string | undefined) ||
     fbUser.displayName ||
     fallback?.displayName ||
@@ -364,7 +383,10 @@ function toUserAccount(
   const isGoogle = fbUser.providerData?.some((p) => p.providerId === 'google.com');
 
   const title = isAdminFlag
-    ? `Master Directorate Administrator at ${schoolNameVal}`
+    ? adminRecord?.title ||
+      (adminRecord?.isRootOwner || fbUser.uid === ROOT_ADMIN_UID
+        ? 'Root Super Administrator'
+        : 'Directorate Administrator')
     : roleVal === 'parent'
     ? `Parent / Guardian at ${schoolNameVal}`
     : divisionVal === 'principal'
@@ -376,7 +398,7 @@ function toUserAccount(
   return {
     id: fbUser.uid,
     name: nameVal,
-    email: (privateData?.email as string | undefined) || fbUser.email || '',
+    email: adminRecord?.email || (privateData?.email as string | undefined) || fbUser.email || '',
     role: roleVal,
     staffDivision: divisionVal,
     assignedClass: assignedClassVal,
@@ -427,12 +449,228 @@ export async function getCurrentFirebaseIdToken(forceRefresh = false): Promise<s
   }
 }
 
+const inFlightRootBootstrap = new Map<string, Promise<{ ok: boolean; error?: string }>>();
+const inFlightProfileLoads = new Map<string, Promise<UserAccount | null>>();
+
+function resolveBackendApiUrl(apiPath: string): string {
+  const envBase =
+    typeof import.meta !== 'undefined' && import.meta.env?.VITE_API_BASE_URL
+      ? String(import.meta.env.VITE_API_BASE_URL).trim().replace(/\/+$/, '')
+      : '';
+  return envBase ? `${envBase}${apiPath}` : apiPath;
+}
+
+async function bootstrapRootAdminViaGoogleClient(
+  fbUser: FirebaseUser
+): Promise<{ ok: boolean; error?: string }> {
+  const emailLower = (fbUser.email || '').trim().toLowerCase();
+  if (
+    fbUser.uid !== ROOT_ADMIN_UID ||
+    emailLower !== ROOT_ADMIN_EMAIL ||
+    !fbUser.emailVerified
+  ) {
+    return {
+      ok: false,
+      error:
+        '403 Forbidden: Only the verified Root Super Administrator Google account can provision root access.',
+    };
+  }
+
+  const uid = fbUser.uid;
+  const displayName = clampString(fbUser.displayName || 'Root Super Administrator', 120);
+  const succRef = doc(db, 'admin_security', 'succession_config');
+  const adminRef = doc(db, 'admins', uid);
+  const dirRef = doc(db, 'user_directory', uid);
+  const revRef = doc(db, 'admin_revocations', uid);
+  const privRef = doc(db, 'users', uid, 'private', 'info');
+
+  try {
+    const [succSnap, adminSnap, dirSnap, revSnap, privSnap] = await Promise.all([
+      getDoc(succRef).catch(() => null),
+      getDoc(adminRef).catch(() => null),
+      getDoc(dirRef).catch(() => null),
+      getDoc(revRef).catch(() => null),
+      getDoc(privRef).catch(() => null),
+    ]);
+
+    if (revSnap?.exists()) {
+      return {
+        ok: false,
+        error: '403 Forbidden: Account has an active revocation marker.',
+      };
+    }
+    if (dirSnap?.exists() && dirSnap.data()?.accountStatus === 'revoked') {
+      return {
+        ok: false,
+        error: '403 Forbidden: Account status is revoked.',
+      };
+    }
+    if (succSnap?.exists()) {
+      const sData = succSnap.data();
+      if (
+        sData?.claimedViaSuccession === true &&
+        sData?.primarySuperAdminUid &&
+        sData.primarySuperAdminUid !== uid
+      ) {
+        return {
+          ok: false,
+          error:
+            '403 Forbidden: Super Admin leadership was transferred via succession and cannot be reclaimed.',
+        };
+      }
+    }
+
+    const batch = writeBatch(db);
+    let hasWrites = false;
+
+    if (!succSnap || !succSnap.exists()) {
+      batch.set(succRef, {
+        primarySuperAdminUid: uid,
+        primarySuperAdminEmail: emailLower,
+        successionEnabled: false,
+        claimedViaSuccession: false,
+        updatedByUid: uid,
+        updatedAt: serverTimestamp(),
+      });
+      hasWrites = true;
+    }
+
+    if (!adminSnap || !adminSnap.exists()) {
+      batch.set(adminRef, {
+        uid,
+        email: emailLower,
+        displayName,
+        title: 'Root Super Administrator',
+        adminLevel: 'super_admin',
+        departmentScope: 'all',
+        grantedByUid: uid,
+        grantedByEmail: emailLower,
+        grantedAt: serverTimestamp(),
+        updatedByUid: uid,
+        updatedAt: serverTimestamp(),
+      });
+      hasWrites = true;
+    }
+
+    const dirData = dirSnap?.exists() ? dirSnap.data() : null;
+    if (
+      !dirData ||
+      dirData.role !== 'admin' ||
+      dirData.staffDivision !== 'admin' ||
+      dirData.schoolId ||
+      dirData.schoolName ||
+      dirData.emailVerified !== true
+    ) {
+      batch.set(
+        dirRef,
+        buildUserDirectoryPayload({
+          uid,
+          email: emailLower,
+          displayName: String(dirData?.displayName || displayName),
+          role: 'admin',
+          staffDivision: 'admin',
+          emailVerified: true,
+          allowElevatedFields: true,
+        })
+      );
+      hasWrites = true;
+    }
+
+    if (!privSnap || !privSnap.exists()) {
+      batch.set(privRef, buildPrivateInfoPayload(uid, emailLower, {}, true));
+      hasWrites = true;
+    } else if (String(privSnap.data()?.email || '').trim().toLowerCase() !== emailLower) {
+      batch.update(privRef, {
+        email: emailLower,
+        updatedAt: serverTimestamp(),
+      });
+      hasWrites = true;
+    }
+
+    if (hasWrites) {
+      const logId = `root_google_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      const authProviderLabel = fbUser.providerData?.some((p) => p.providerId === 'google.com')
+        ? 'Google-authenticated identity'
+        : 'verified Firebase identity';
+      batch.set(doc(db, 'admin_audit_logs', logId), {
+        logId,
+        eventType: 'ROOT_SUPER_ADMIN_PROVISIONED',
+        severity: 'critical',
+        actorUid: uid,
+        actorEmail: emailLower,
+        actorAdminLevel: 'super_admin',
+        targetResource: `/admins/${uid}`,
+        details: clampString(
+          `Root Super Administrator UID ${uid} (${emailLower}) provisioned directly using ${authProviderLabel} with school-independent institutional clearance.`,
+          500
+        ),
+        status: 'success',
+        createdAt: serverTimestamp(),
+      });
+      await batch.commit();
+    }
+
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      error: mapFirebaseAuthError(err),
+    };
+  }
+}
+
+async function tryBootstrapRootAdminViaServer(
+  fbUser: FirebaseUser
+): Promise<{ ok: boolean; error?: string }> {
+  const existing = inFlightRootBootstrap.get(fbUser.uid);
+  if (existing) return existing;
+
+  const task = (async () => {
+    try {
+      const idToken = await fbUser.getIdToken();
+      const res = await fetch(resolveBackendApiUrl('/api/admin/bootstrap-root'), {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+      });
+      const contentType = res.headers.get('content-type') || '';
+      if (!contentType.includes('application/json')) {
+        return {
+          ok: false,
+          error: 'Backend Admin SDK bootstrap endpoint is unavailable on this host.',
+        };
+      }
+      const data = (await res.json()) as { success?: boolean; error?: string };
+      if (!res.ok || !data.success) {
+        return {
+          ok: false,
+          error: data.error || `Root admin provisioning failed (HTTP ${res.status}).`,
+        };
+      }
+      return { ok: true };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Unable to reach Admin SDK provisioning service.',
+      };
+    } finally {
+      inFlightRootBootstrap.delete(fbUser.uid);
+    }
+  })();
+
+  inFlightRootBootstrap.set(fbUser.uid, task);
+  return task;
+}
+
 export async function checkIsFirebaseAdmin(fbUser: FirebaseUser | null): Promise<{
   isAdmin: boolean;
   isRootOwner: boolean;
   adminLevel: AdminLevel | null;
   departmentScope?: DepartmentAdminScope;
   revokedSessionBlocked?: boolean;
+  provisioningError?: string;
   adminRecord: FirebaseAdminRecord | null;
 }> {
   if (!fbUser || !fbUser.emailVerified) {
@@ -440,31 +678,31 @@ export async function checkIsFirebaseAdmin(fbUser: FirebaseUser | null): Promise
   }
 
   const emailLower = (fbUser.email || '').trim().toLowerCase();
-  const adminPath = `admins/${fbUser.uid}`;
 
-  // Check if primary Super Admin leadership was transferred via succession_config
-  let primarySuperAdminEmail = ROOT_ADMIN_EMAIL;
+  // 1. Immediate session & directory revocation check (/admin_revocations/{uid} + /user_directory/{uid})
   try {
-    const succSnap = await getDoc(doc(db, 'admin_security', 'succession_config'));
-    if (succSnap.exists() && succSnap.data()?.primarySuperAdminEmail) {
-      primarySuperAdminEmail = String(succSnap.data().primarySuperAdminEmail).trim().toLowerCase();
+    const [revSnap, dirSnap] = await Promise.all([
+      getDoc(doc(db, 'admin_revocations', fbUser.uid)),
+      getDoc(doc(db, 'user_directory', fbUser.uid)),
+    ]);
+
+    if (dirSnap.exists() && dirSnap.data()?.accountStatus === 'revoked') {
+      return {
+        isAdmin: false,
+        isRootOwner: false,
+        adminLevel: null,
+        revokedSessionBlocked: true,
+        adminRecord: null,
+      };
     }
-  } catch {
-    // Expected for non-super-admins / non-designated successors; fallback to ROOT_ADMIN_EMAIL
-  }
 
-  const isRootOwner = emailLower === primarySuperAdminEmail;
-
-  // Immediate session revocation check (compare Firebase Auth auth_time vs /admin_revocations/{uid})
-  try {
-    const revSnap = await getDoc(doc(db, 'admin_revocations', fbUser.uid));
     if (revSnap.exists()) {
       const revData = revSnap.data();
       const revTs = revData?.revokedAt as { toMillis?: () => number } | undefined;
       if (revTs && typeof revTs.toMillis === 'function') {
         const tokenRes = await fbUser.getIdTokenResult();
         const authTimeMs = Date.parse(tokenRes.authTime);
-        if (!Number.isNaN(authTimeMs) && authTimeMs < revTs.toMillis() && !isRootOwner) {
+        if (!Number.isNaN(authTimeMs) && authTimeMs < revTs.toMillis()) {
           return {
             isAdmin: false,
             isRootOwner: false,
@@ -479,45 +717,115 @@ export async function checkIsFirebaseAdmin(fbUser: FirebaseUser | null): Promise
     // Non-blocking if revocation marker cannot be queried
   }
 
-  try {
-    const snap = await getDoc(doc(db, 'admins', fbUser.uid));
-    if (snap.exists()) {
-      const data = snap.data();
-      const resolvedLevel: AdminLevel = isRootOwner ? 'super_admin' : normalizeAdminLevel(data.adminLevel);
-      const departmentScope = normalizeDepartmentScope(data.departmentScope);
-      const record: FirebaseAdminRecord = {
-        uid: String(data.uid || fbUser.uid),
-        email: String(data.email || emailLower),
-        displayName: String(data.displayName || fbUser.displayName || 'Directorate Admin'),
-        title: String(
-          data.title ||
-            (resolvedLevel === 'super_admin'
-              ? 'Super Administrator'
-              : resolvedLevel === 'department_admin'
-              ? 'Department Administrator'
-              : 'System Administrator')
-        ),
-        adminLevel: resolvedLevel,
-        departmentScope,
-        grantedByUid: String(data.grantedByUid || fbUser.uid),
-        grantedByEmail: String(data.grantedByEmail || primarySuperAdminEmail),
-        grantedAtIso: timestampToIso(data.grantedAt),
-        updatedByUid: data.updatedByUid ? String(data.updatedByUid) : undefined,
-        updatedAtIso: data.updatedAt ? timestampToIso(data.updatedAt) : undefined,
-        isRootOwner,
-      };
-      return {
-        isAdmin: true,
-        isRootOwner,
-        adminLevel: resolvedLevel,
-        departmentScope,
-        adminRecord: record,
-      };
+  // 2. Check /admins/{uid} & /admin_security/succession_config anchored by Firebase Auth UID
+  const readAdminDocs = async () => {
+    let adminSnapExists = false;
+    let adminData: Record<string, unknown> | null = null;
+    try {
+      const snap = await getDoc(doc(db, 'admins', fbUser.uid));
+      if (snap.exists()) {
+        adminSnapExists = true;
+        adminData = snap.data();
+      }
+    } catch {
+      // Caller may not yet be provisioned
     }
-  } catch (error) {
-    if (!isRootOwner) {
-      handleFirestoreError(error, OperationType.GET, adminPath);
+
+    let hasSuccessionDoc = false;
+    let primarySuperAdminUid = '';
+    let primarySuperAdminEmail = '';
+    try {
+      const succSnap = await getDoc(doc(db, 'admin_security', 'succession_config'));
+      if (succSnap.exists()) {
+        hasSuccessionDoc = true;
+        const d = succSnap.data();
+        primarySuperAdminUid = String(d.primarySuperAdminUid || '').trim();
+        primarySuperAdminEmail = String(d.primarySuperAdminEmail || '').trim().toLowerCase();
+      }
+    } catch {
+      // Expected for non-super-admins / non-designated successors
     }
+
+    return {
+      adminSnapExists,
+      adminData,
+      hasSuccessionDoc,
+      primarySuperAdminUid,
+      primarySuperAdminEmail,
+    };
+  };
+
+  let state = await readAdminDocs();
+  let provisioningError: string | undefined;
+
+  // 3. If the authoritative Root Super Admin (anchored by UID + verified email) lacks /admins/{uid} or succession anchor,
+  //    provision directly using the caller's own verified Google-authenticated Firebase identity first,
+  //    falling back to the server-side Admin SDK endpoint (/api/admin/bootstrap-root) only if needed.
+  if (
+    fbUser.uid === ROOT_ADMIN_UID &&
+    emailLower === ROOT_ADMIN_EMAIL &&
+    (!state.adminSnapExists || !state.hasSuccessionDoc) &&
+    (!state.hasSuccessionDoc || state.primarySuperAdminUid === fbUser.uid)
+  ) {
+    const clientBootRes = await bootstrapRootAdminViaGoogleClient(fbUser);
+    if (clientBootRes.ok) {
+      state = await readAdminDocs();
+    } else {
+      const serverBootRes = await tryBootstrapRootAdminViaServer(fbUser);
+      if (serverBootRes.ok) {
+        state = await readAdminDocs();
+      } else {
+        provisioningError = clientBootRes.error || serverBootRes.error;
+      }
+    }
+  }
+
+  const isRootOwner = Boolean(
+    state.hasSuccessionDoc &&
+      state.primarySuperAdminUid === fbUser.uid &&
+      (!state.primarySuperAdminEmail || emailLower === state.primarySuperAdminEmail)
+  );
+
+  if (state.adminSnapExists && state.adminData) {
+    const data = state.adminData;
+    const rawLevel = normalizeAdminLevel(data.adminLevel);
+    const isEffectiveSuperAdmin =
+      isRootOwner ||
+      (rawLevel === 'super_admin' &&
+        (!state.hasSuccessionDoc || state.primarySuperAdminUid === fbUser.uid));
+    const resolvedLevel: AdminLevel = isEffectiveSuperAdmin ? 'super_admin' : rawLevel;
+    const departmentScope = isEffectiveSuperAdmin
+      ? 'all'
+      : normalizeDepartmentScope(data.departmentScope);
+
+    const record: FirebaseAdminRecord = {
+      uid: String(data.uid || fbUser.uid),
+      email: String(data.email || emailLower),
+      displayName: String(data.displayName || fbUser.displayName || 'Directorate Admin'),
+      title: String(
+        data.title ||
+          (resolvedLevel === 'super_admin'
+            ? 'Super Administrator'
+            : resolvedLevel === 'department_admin'
+            ? 'Department Administrator'
+            : 'System Administrator')
+      ),
+      adminLevel: resolvedLevel,
+      departmentScope,
+      grantedByUid: String(data.grantedByUid || fbUser.uid),
+      grantedByEmail: String(data.grantedByEmail || state.primarySuperAdminEmail || emailLower),
+      grantedAtIso: timestampToIso(data.grantedAt),
+      updatedByUid: data.updatedByUid ? String(data.updatedByUid) : undefined,
+      updatedAtIso: data.updatedAt ? timestampToIso(data.updatedAt) : undefined,
+      isRootOwner,
+    };
+    return {
+      isAdmin: true,
+      isRootOwner,
+      adminLevel: resolvedLevel,
+      departmentScope,
+      adminRecord: record,
+    };
   }
 
   if (isRootOwner) {
@@ -528,24 +836,30 @@ export async function checkIsFirebaseAdmin(fbUser: FirebaseUser | null): Promise
       departmentScope: 'all',
       adminRecord: {
         uid: fbUser.uid,
-        email: primarySuperAdminEmail,
-        displayName: fbUser.displayName || 'Primary Super Administrator',
-        title: 'Super Administrator (Platform Owner)',
+        email: state.primarySuperAdminEmail || emailLower,
+        displayName: fbUser.displayName || 'Root Super Administrator',
+        title: 'Root Super Administrator',
         adminLevel: 'super_admin',
         departmentScope: 'all',
         grantedByUid: fbUser.uid,
-        grantedByEmail: primarySuperAdminEmail,
+        grantedByEmail: state.primarySuperAdminEmail || emailLower,
         grantedAtIso: new Date().toISOString(),
         isRootOwner: true,
       },
     };
   }
 
-  return { isAdmin: false, isRootOwner: false, adminLevel: null, adminRecord: null };
+  return {
+    isAdmin: false,
+    isRootOwner: false,
+    adminLevel: null,
+    provisioningError,
+    adminRecord: null,
+  };
 }
 
 /**
- * Real-time listener on /admins/{uid} and /admin_revocations/{uid}.
+ * Real-time listener on /admins/{uid}, /admin_revocations/{uid}, and /user_directory/{uid}.
  * Immediately terminates an active browser AdminSession if a Super Admin revokes clearance.
  */
 export function subscribeToFirebaseAdminStatus(
@@ -561,7 +875,6 @@ export function subscribeToFirebaseAdminStatus(
     return () => {};
   }
 
-  const emailLower = (fbUser.email || '').trim().toLowerCase();
   let disposed = false;
 
   const evaluateLiveStatus = async () => {
@@ -586,19 +899,8 @@ export function subscribeToFirebaseAdminStatus(
 
   const unsubAdmin = onSnapshot(
     doc(db, 'admins', fbUser.uid),
-    (snap) => {
-      if (disposed) return;
-      if (!snap.exists() && emailLower !== ROOT_ADMIN_EMAIL) {
-        void evaluateLiveStatus();
-      } else if (snap.exists()) {
-        const data = snap.data();
-        const level = normalizeAdminLevel(data.adminLevel);
-        onStatusUpdate({
-          isActiveAdmin: true,
-          adminLevel: emailLower === ROOT_ADMIN_EMAIL ? 'super_admin' : level,
-          departmentScope: normalizeDepartmentScope(data.departmentScope),
-        });
-      }
+    () => {
+      void evaluateLiveStatus();
     },
     () => {
       void evaluateLiveStatus();
@@ -616,10 +918,22 @@ export function subscribeToFirebaseAdminStatus(
     () => {}
   );
 
+  const unsubDirectory = onSnapshot(
+    doc(db, 'user_directory', fbUser.uid),
+    (snap) => {
+      if (disposed) return;
+      if (snap.exists() && snap.data()?.accountStatus === 'revoked') {
+        void evaluateLiveStatus();
+      }
+    },
+    () => {}
+  );
+
   return () => {
     disposed = true;
     unsubAdmin();
     unsubRevocation();
+    unsubDirectory();
   };
 }
 
@@ -627,148 +941,257 @@ export async function loadFirebaseUserProfile(
   fbUser: FirebaseUser,
   fallbackDefaults?: FirebaseProfileDefaults
 ): Promise<UserAccount | null> {
-  const publicPath = `users/${fbUser.uid}/public/profile`;
-  const privatePath = `users/${fbUser.uid}/private/info`;
-  const directoryPath = `user_directory/${fbUser.uid}`;
-
-  let publicData: Record<string, unknown> | null = null;
-  let privateData: Record<string, unknown> | null = null;
-  let membershipData: Record<string, unknown> | null = null;
-  let linkedStudentIds: string[] = [];
-  let accountStatus: 'active' | 'revoked' = 'active';
-
-  try {
-    const publicSnap = await getDoc(doc(db, 'users', fbUser.uid, 'public', 'profile'));
-    if (publicSnap.exists()) {
-      publicData = publicSnap.data();
-    }
-  } catch (error) {
-    handleFirestoreError(error, OperationType.GET, publicPath);
+  const existingLoad = inFlightProfileLoads.get(fbUser.uid);
+  if (existingLoad && !fallbackDefaults) {
+    return existingLoad;
   }
 
-  try {
-    const privateSnap = await getDoc(doc(db, 'users', fbUser.uid, 'private', 'info'));
-    if (privateSnap.exists()) {
-      privateData = privateSnap.data();
-    }
-  } catch (error) {
-    handleFirestoreError(error, OperationType.GET, privatePath);
-  }
+  const runLoad = async (): Promise<UserAccount | null> => {
+    const publicPath = `users/${fbUser.uid}/public/profile`;
+    const privatePath = `users/${fbUser.uid}/private/info`;
+    const directoryPath = `user_directory/${fbUser.uid}`;
 
-  // Create initial profile docs atomically if user is new in Firestore and defaults exist
-  if (!publicData && !privateData) {
-    if (!fallbackDefaults) {
-      return null;
+    let publicData: Record<string, unknown> | null = null;
+    let privateData: Record<string, unknown> | null = null;
+    let membershipData: Record<string, unknown> | null = null;
+    let linkedStudentIds: string[] = [];
+    let accountStatus: 'active' | 'revoked' = 'active';
+
+    // Evaluate Directorate admin clearance first (triggers trusted Admin SDK root bootstrap if needed)
+    const adminCheck = await checkIsFirebaseAdmin(fbUser);
+    if (adminCheck.revokedSessionBlocked) {
+      accountStatus = 'revoked';
     }
-    const batch = writeBatch(db);
-    const pubPayload = buildPublicProfilePayload(fbUser.uid, fallbackDefaults, true);
-    const privPayload = buildPrivateInfoPayload(
-      fbUser.uid,
-      fbUser.email || '',
-      fallbackDefaults,
-      true
-    );
-    const dirPayload = buildUserDirectoryPayload({
-      uid: fbUser.uid,
-      email: fbUser.email || '',
-      displayName: String(pubPayload.displayName),
-      role: fallbackDefaults.role,
-      staffDivision: fallbackDefaults.role === 'staff' ? 'teacher' : undefined,
-      schoolId: String(pubPayload.schoolId),
-      schoolName: String(pubPayload.schoolName),
-      emailVerified: fbUser.emailVerified,
-    });
-    batch.set(doc(db, 'users', fbUser.uid, 'public', 'profile'), pubPayload);
-    batch.set(doc(db, 'users', fbUser.uid, 'private', 'info'), privPayload);
-    batch.set(doc(db, 'user_directory', fbUser.uid), dirPayload);
 
     try {
-      await batch.commit();
-      publicData = pubPayload;
-      privateData = privPayload;
+      const publicSnap = await getDoc(doc(db, 'users', fbUser.uid, 'public', 'profile'));
+      if (publicSnap.exists()) {
+        publicData = publicSnap.data();
+      }
     } catch (error) {
-      handleFirestoreError(error, OperationType.CREATE, publicPath);
+      handleFirestoreError(error, OperationType.GET, publicPath);
     }
-  } else if (publicData) {
+
     try {
-      const dirSnap = await getDoc(doc(db, 'user_directory', fbUser.uid));
-      if (!dirSnap.exists()) {
+      const privateSnap = await getDoc(doc(db, 'users', fbUser.uid, 'private', 'info'));
+      if (privateSnap.exists()) {
+        privateData = privateSnap.data();
+      }
+    } catch (error) {
+      handleFirestoreError(error, OperationType.GET, privatePath);
+    }
+
+    // Institutional Directorate Admins operate independently of any school:
+    // never synthesize a /users/{uid}/public/profile with staffDivision='principal' or schoolId='sch-01'.
+    if (adminCheck.isAdmin) {
+      if (!privateData) {
+        try {
+          const privPayload = buildPrivateInfoPayload(
+            fbUser.uid,
+            fbUser.email || adminCheck.adminRecord?.email || '',
+            fallbackDefaults || {},
+            true
+          );
+          await setDoc(doc(db, 'users', fbUser.uid, 'private', 'info'), privPayload);
+          privateData = privPayload;
+        } catch {
+          // Non-blocking if private/info creation is skipped
+        }
+      }
+
+      try {
+        const dirSnap = await getDoc(doc(db, 'user_directory', fbUser.uid));
+        if (!dirSnap.exists()) {
+          const dirPayload = buildUserDirectoryPayload({
+            uid: fbUser.uid,
+            email: (privateData?.email as string | undefined) || fbUser.email || adminCheck.adminRecord?.email || '',
+            displayName:
+              adminCheck.adminRecord?.displayName || fbUser.displayName || 'Root Super Administrator',
+            role: 'admin',
+            staffDivision: 'admin',
+            emailVerified: fbUser.emailVerified,
+            allowElevatedFields: true,
+          });
+          await setDoc(doc(db, 'user_directory', fbUser.uid), dirPayload);
+        } else {
+          const dirData = dirSnap.data();
+          if (dirData?.accountStatus === 'revoked') {
+            accountStatus = 'revoked';
+          } else if (
+            adminCheck.isRootOwner &&
+            (dirData?.role !== 'admin' ||
+              dirData?.staffDivision !== 'admin' ||
+              dirData?.schoolId ||
+              dirData?.schoolName ||
+              (fbUser.emailVerified && dirData?.emailVerified !== true))
+          ) {
+            const cleanedDirPayload = buildUserDirectoryPayload({
+              uid: fbUser.uid,
+              email:
+                (privateData?.email as string | undefined) ||
+                fbUser.email ||
+                adminCheck.adminRecord?.email ||
+                '',
+              displayName:
+                String(dirData?.displayName || adminCheck.adminRecord?.displayName || fbUser.displayName || 'Root Super Administrator'),
+              role: 'admin',
+              staffDivision: 'admin',
+              emailVerified: fbUser.emailVerified,
+              allowElevatedFields: true,
+            });
+            await setDoc(doc(db, 'user_directory', fbUser.uid), cleanedDirPayload);
+          } else if (fbUser.emailVerified && dirData?.emailVerified !== true) {
+            await updateDoc(doc(db, 'user_directory', fbUser.uid), {
+              emailVerified: true,
+              updatedAt: serverTimestamp(),
+            });
+          }
+        }
+      } catch (dirErr) {
+        console.warn('Admin directory sync warning:', dirErr);
+      }
+
+      return toUserAccount(
+        fbUser,
+        publicData,
+        privateData,
+        fallbackDefaults,
+        true,
+        null,
+        [],
+        accountStatus,
+        adminCheck.adminRecord
+      );
+    }
+
+    // Create initial profile docs atomically if school staff/parent user is new in Firestore and defaults exist
+    if (!publicData && !privateData) {
+      if (!fallbackDefaults) {
+        return null;
+      }
+      const batch = writeBatch(db);
+      const safeDefaults: FirebaseProfileDefaults = {
+        ...fallbackDefaults,
+        staffDivision: fallbackDefaults.role === 'staff' ? 'teacher' : undefined,
+      };
+      const pubPayload = buildPublicProfilePayload(fbUser.uid, safeDefaults, true);
+      const privPayload = buildPrivateInfoPayload(
+        fbUser.uid,
+        fbUser.email || '',
+        safeDefaults,
+        true
+      );
+      batch.set(doc(db, 'users', fbUser.uid, 'public', 'profile'), pubPayload);
+      batch.set(doc(db, 'users', fbUser.uid, 'private', 'info'), privPayload);
+
+      const dirSnapPre = await getDoc(doc(db, 'user_directory', fbUser.uid)).catch(() => null);
+      if (!dirSnapPre || !dirSnapPre.exists()) {
         const dirPayload = buildUserDirectoryPayload({
           uid: fbUser.uid,
-          email: (privateData?.email as string | undefined) || fbUser.email || '',
-          displayName: String(publicData.displayName || fbUser.displayName || 'Shule 101 User'),
-          role: publicData.role === 'parent' ? 'parent' : 'staff',
-          staffDivision: publicData.role === 'parent' ? undefined : 'teacher',
-          schoolId: String(publicData.schoolId || 'sch-01'),
-          schoolName: String(publicData.schoolName || 'Shule 101 Academy'),
+          email: fbUser.email || '',
+          displayName: String(pubPayload.displayName),
+          role: safeDefaults.role,
+          staffDivision: safeDefaults.role === 'staff' ? 'teacher' : undefined,
+          schoolId: String(pubPayload.schoolId),
+          schoolName: String(pubPayload.schoolName),
           emailVerified: fbUser.emailVerified,
         });
-        await setDoc(doc(db, 'user_directory', fbUser.uid), dirPayload);
-      } else {
-        if (dirSnap.data()?.accountStatus === 'revoked') {
+        batch.set(doc(db, 'user_directory', fbUser.uid), dirPayload);
+      }
+
+      try {
+        await batch.commit();
+        publicData = pubPayload;
+        privateData = privPayload;
+      } catch (error) {
+        handleFirestoreError(error, OperationType.CREATE, publicPath);
+      }
+    } else {
+      try {
+        const dirSnap = await getDoc(doc(db, 'user_directory', fbUser.uid));
+        if (!dirSnap.exists() && publicData) {
+          const dirPayload = buildUserDirectoryPayload({
+            uid: fbUser.uid,
+            email: (privateData?.email as string | undefined) || fbUser.email || '',
+            displayName: String(publicData.displayName || fbUser.displayName || 'Shule 101 User'),
+            role: publicData.role === 'parent' ? 'parent' : 'staff',
+            staffDivision: publicData.role === 'parent' ? undefined : 'teacher',
+            schoolId: String(publicData.schoolId || 'sch-01'),
+            schoolName: String(publicData.schoolName || 'Shule 101 Academy'),
+            emailVerified: fbUser.emailVerified,
+          });
+          await setDoc(doc(db, 'user_directory', fbUser.uid), dirPayload);
+        } else if (dirSnap.exists()) {
+          if (dirSnap.data()?.accountStatus === 'revoked') {
+            accountStatus = 'revoked';
+          }
+          if (fbUser.emailVerified && dirSnap.data()?.emailVerified !== true && accountStatus !== 'revoked') {
+            await updateDoc(doc(db, 'user_directory', fbUser.uid), {
+              emailVerified: true,
+              updatedAt: serverTimestamp(),
+            });
+          }
+        }
+      } catch (dirErr) {
+        console.warn('Directory sync warning:', dirErr);
+        if (dirErr instanceof Error && dirErr.message.includes('permission')) {
+          handleFirestoreError(dirErr, OperationType.WRITE, directoryPath);
+        }
+      }
+    }
+
+    // Load authoritative school_memberships/{uid} if provisioned by Admin/Principal
+    try {
+      const memberSnap = await getDoc(doc(db, 'school_memberships', fbUser.uid));
+      if (memberSnap.exists()) {
+        const mData = memberSnap.data();
+        membershipData = mData;
+        if (mData?.status === 'revoked') {
           accountStatus = 'revoked';
         }
-        if (fbUser.emailVerified && dirSnap.data()?.emailVerified !== true && accountStatus !== 'revoked') {
-          await updateDoc(doc(db, 'user_directory', fbUser.uid), {
-            emailVerified: true,
-            updatedAt: serverTimestamp(),
-          });
-        }
       }
-    } catch (dirErr) {
-      console.warn('Directory sync warning:', dirErr);
-      if (dirErr instanceof Error && dirErr.message.includes('permission')) {
-        handleFirestoreError(dirErr, OperationType.WRITE, directoryPath);
-      }
-    }
-  }
-
-  // Load authoritative school_memberships/{uid} if provisioned by Admin/Principal
-  try {
-    const memberSnap = await getDoc(doc(db, 'school_memberships', fbUser.uid));
-    if (memberSnap.exists()) {
-      const mData = memberSnap.data();
-      membershipData = mData;
-      if (mData?.status === 'revoked') {
-        accountStatus = 'revoked';
-      }
-    }
-  } catch {
-    // Non-blocking if user does not yet have an authoritative school_memberships grant
-  }
-
-  // Load verified parent-to-student ownership links from /parent_student_links
-  if (fbUser.emailVerified && accountStatus !== 'revoked') {
-    try {
-      const linksQuery = query(
-        collection(db, 'parent_student_links'),
-        where('parentUid', '==', fbUser.uid),
-        limit(20)
-      );
-      const linksSnap = await getDocs(linksQuery);
-      linkedStudentIds = linksSnap.docs
-        .map((d) => d.data())
-        .filter((d) => d.status === 'active' && typeof d.studentId === 'string')
-        .map((d) => String(d.studentId));
     } catch {
-      // Non-blocking if parent links query is unavailable or empty
+      // Non-blocking if user does not yet have an authoritative school_memberships grant
     }
-  }
 
-  const adminCheck = await checkIsFirebaseAdmin(fbUser);
-  if (adminCheck.revokedSessionBlocked) {
-    accountStatus = 'revoked';
-  }
-  return toUserAccount(
-    fbUser,
-    publicData,
-    privateData,
-    fallbackDefaults,
-    adminCheck.isAdmin,
-    membershipData,
-    linkedStudentIds,
-    accountStatus
-  );
+    // Load verified parent-to-student ownership links from /parent_student_links
+    if (fbUser.emailVerified && accountStatus !== 'revoked') {
+      try {
+        const linksQuery = query(
+          collection(db, 'parent_student_links'),
+          where('parentUid', '==', fbUser.uid),
+          limit(20)
+        );
+        const linksSnap = await getDocs(linksQuery);
+        linkedStudentIds = linksSnap.docs
+          .map((d) => d.data())
+          .filter((d) => d.status === 'active' && typeof d.studentId === 'string')
+          .map((d) => String(d.studentId));
+      } catch {
+        // Non-blocking if parent links query is unavailable or empty
+      }
+    }
+
+    return toUserAccount(
+      fbUser,
+      publicData,
+      privateData,
+      fallbackDefaults,
+      false,
+      membershipData,
+      linkedStudentIds,
+      accountStatus,
+      adminCheck.adminRecord
+    );
+  };
+
+  const promise = runLoad().finally(() => {
+    if (inFlightProfileLoads.get(fbUser.uid) === promise) {
+      inFlightProfileLoads.delete(fbUser.uid);
+    }
+  });
+  inFlightProfileLoads.set(fbUser.uid, promise);
+  return promise;
 }
 
 export async function registerWithFirebaseEmail(params: {
@@ -878,15 +1301,18 @@ export async function getFirebaseLegalConsent(
     if (!snap.exists()) return null;
     const data = snap.data();
 
+    const parsedRole =
+      data.role === 'parent' ? 'parent' : data.role === 'admin' ? 'admin' : 'staff';
     return {
       receiptId: `CON-${uid.slice(0, 8).toUpperCase()}-${LEGAL_CONSENT_DOC_ID}`,
       uid: String(data.uid || uid),
       email: String(data.email || user.email || ''),
       displayName: fallbackDisplayName || user.displayName || 'Shule 101 User',
-      role:
-        data.role === 'parent' ? 'parent' : data.role === 'admin' ? 'admin' : 'staff',
-      schoolId: String(data.schoolId || 'sch-01'),
-      schoolName: fallbackSchoolName || 'Shule 101 Academy',
+      role: parsedRole,
+      schoolId: String(data.schoolId || (parsedRole === 'admin' ? 'institutional' : 'sch-01')),
+      schoolName:
+        fallbackSchoolName ||
+        (parsedRole === 'admin' ? 'Institutional Directorate' : 'Shule 101 Academy'),
       termsVersion: String(data.termsVersion || LEGAL_POLICY_VERSION),
       privacyVersion: String(data.privacyVersion || LEGAL_POLICY_VERSION),
       agreedTerms: Boolean(data.agreedTerms),
@@ -1258,27 +1684,39 @@ export async function listFirebaseAdmins(): Promise<FirebaseAdminRecord[]> {
   const user = auth.currentUser;
   if (!user || !user.emailVerified) return [];
 
+  let primaryUid = '';
+  try {
+    const succSnap = await getDoc(doc(db, 'admin_security', 'succession_config'));
+    if (succSnap.exists()) {
+      primaryUid = String(succSnap.data()?.primarySuperAdminUid || '').trim();
+    }
+  } catch {
+    // Non-super-admins may not read succession_config
+  }
+
   const path = 'admins';
   try {
     const q = query(collection(db, path), limit(50));
     const snap = await getDocs(q);
     return snap.docs.map((d) => {
       const data = d.data();
+      const rowUid = String(data.uid || d.id);
       const email = String(data.email || '');
       const level = normalizeAdminLevel(data.adminLevel);
+      const isRoot = primaryUid ? rowUid === primaryUid : level === 'super_admin';
       return {
-        uid: String(data.uid || d.id),
+        uid: rowUid,
         email,
         displayName: String(data.displayName || 'Administrator'),
         title: String(data.title || 'System Administrator'),
-        adminLevel: email.trim().toLowerCase() === ROOT_ADMIN_EMAIL ? 'super_admin' : level,
+        adminLevel: isRoot ? 'super_admin' : level,
         departmentScope: normalizeDepartmentScope(data.departmentScope),
         grantedByUid: String(data.grantedByUid || ''),
         grantedByEmail: String(data.grantedByEmail || ''),
         grantedAtIso: timestampToIso(data.grantedAt),
         updatedByUid: data.updatedByUid ? String(data.updatedByUid) : undefined,
         updatedAtIso: data.updatedAt ? timestampToIso(data.updatedAt) : undefined,
-        isRootOwner: email.trim().toLowerCase() === ROOT_ADMIN_EMAIL,
+        isRootOwner: isRoot,
       };
     });
   } catch (error) {
@@ -1296,14 +1734,19 @@ export async function listFirebaseUserDirectory(): Promise<FirebaseUserDirectory
     const snap = await getDocs(q);
     return snap.docs.map((d) => {
       const data = d.data();
+      const roleVal = data.role === 'parent' ? 'parent' : data.role === 'admin' ? 'admin' : 'staff';
       return {
         uid: String(data.uid || d.id),
         email: String(data.email || ''),
         displayName: String(data.displayName || 'User'),
-        role: data.role === 'parent' ? 'parent' : data.role === 'admin' ? 'admin' : 'staff',
+        role: roleVal,
         staffDivision: data.staffDivision as StaffDivision | undefined,
-        schoolId: String(data.schoolId || 'sch-01'),
-        schoolName: String(data.schoolName || 'Shule 101 Academy'),
+        schoolId: data.schoolId ? String(data.schoolId) : undefined,
+        schoolName: data.schoolName
+          ? String(data.schoolName)
+          : roleVal === 'admin'
+          ? 'Institutional Directorate'
+          : undefined,
         emailVerified: Boolean(data.emailVerified),
         accountStatus: data.accountStatus === 'revoked' ? 'revoked' : 'active',
         revokedAtIso: data.revokedAt ? timestampToIso(data.revokedAt) : undefined,
@@ -1413,6 +1856,41 @@ export async function grantFirebaseAdmin(params: {
   }
   if (!cleanName) {
     throw new Error('Administrator full name is required.');
+  }
+
+  // Prefer trusted server-side Firebase Admin SDK endpoint (verifies emailVerified & !disabled directly against Firebase Auth)
+  try {
+    const idToken = await caller.getIdToken();
+    const apiRes = await fetch(resolveBackendApiUrl('/api/admin/admins/grant'), {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: JSON.stringify({
+        uid: cleanUid,
+        email: cleanEmail,
+        displayName: cleanName,
+        title: cleanTitle,
+        adminLevel: targetLevel,
+        departmentScope: targetScope,
+      }),
+    });
+    const contentType = apiRes.headers.get('content-type') || '';
+    if (contentType.includes('application/json')) {
+      const data = (await apiRes.json()) as { success?: boolean; code?: string; error?: string };
+      if (apiRes.ok && data.success) {
+        return;
+      }
+      if (apiRes.status === 400 || apiRes.status === 401 || apiRes.status === 403) {
+        throw new Error(data.error || `Forbidden (${apiRes.status})`);
+      }
+      // 404 / 503 (e.g. ADMIN_SDK_IAM_REQUIRED) falls through to rules-enforced batch write below
+    }
+  } catch (err) {
+    if (err instanceof Error && (err.message.includes('403') || err.message.includes('400') || err.message.includes('401'))) {
+      throw err;
+    }
   }
 
   const adminPath = `admins/${cleanUid}`;
@@ -1552,6 +2030,37 @@ export async function revokeFirebaseAdmin(params: {
   }
   if (cleanUid === caller.uid) {
     throw new Error('403 Forbidden: You cannot revoke or modify your own active administrator account.');
+  }
+
+  // Prefer trusted server-side Firebase Admin SDK endpoint (revokes Firebase Auth refresh tokens immediately too)
+  try {
+    const idToken = await caller.getIdToken();
+    const apiRes = await fetch(resolveBackendApiUrl('/api/admin/admins/revoke'), {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: JSON.stringify({
+        uid: cleanUid,
+        reason: params.reason,
+        notes: params.notes,
+      }),
+    });
+    const contentType = apiRes.headers.get('content-type') || '';
+    if (contentType.includes('application/json')) {
+      const data = (await apiRes.json()) as { success?: boolean; error?: string };
+      if (apiRes.ok && data.success) {
+        return;
+      }
+      if (apiRes.status === 400 || apiRes.status === 401 || apiRes.status === 403) {
+        throw new Error(data.error || `Forbidden (${apiRes.status})`);
+      }
+    }
+  } catch (err) {
+    if (err instanceof Error && (err.message.includes('403') || err.message.includes('400') || err.message.includes('401'))) {
+      throw err;
+    }
   }
 
   const dirRef = doc(db, 'user_directory', cleanUid);
