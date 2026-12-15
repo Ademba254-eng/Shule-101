@@ -42,14 +42,19 @@ service cloud.firestore {
     // Reject sessions whose Firebase Auth sign-in occurred before an admin revocation event
     function isNotRevokedSession() {
       return !exists(/databases/$(database)/documents/admin_revocations/$(request.auth.uid))
-        || timestamp.value(request.auth.token.auth_time * 1000)
-          >= get(/databases/$(database)/documents/admin_revocations/$(request.auth.uid)).data.revokedAt;
+        || (
+          ('auth_time' in request.auth.token)
+          && ('revokedAt' in get(/databases/$(database)/documents/admin_revocations/$(request.auth.uid)).data)
+          && timestamp.value(request.auth.token.auth_time * 1000)
+            >= get(/databases/$(database)/documents/admin_revocations/$(request.auth.uid)).data.revokedAt
+        );
     }
 
     function isNotRevokedUser() {
       return isNotRevokedSession() && (
-        !exists(/databases/$(database)/documents/user_directory/$(request.auth.uid)) ||
-        get(/databases/$(database)/documents/user_directory/$(request.auth.uid)).data.accountStatus != 'revoked'
+        !exists(/databases/$(database)/documents/user_directory/$(request.auth.uid))
+        || !('accountStatus' in get(/databases/$(database)/documents/user_directory/$(request.auth.uid)).data)
+        || get(/databases/$(database)/documents/user_directory/$(request.auth.uid)).data.accountStatus != 'revoked'
       );
     }
 
@@ -60,6 +65,10 @@ service cloud.firestore {
         && emailField.lower() == request.auth.token.email.lower();
     }
 
+    function successionDoc() {
+      return get(/databases/$(database)/documents/admin_security/succession_config).data;
+    }
+
     function isDesignatedInitialRoot() {
       return isVerifiedEmail()
         && isNotRevokedUser()
@@ -67,7 +76,22 @@ service cloud.firestore {
         && ('email' in request.auth.token)
         && request.auth.token.email is string
         && request.auth.token.email.lower() == 'adembadickson@gmail.com'
-        && !exists(/databases/$(database)/documents/admin_security/succession_config);
+        && (
+          !exists(/databases/$(database)/documents/admin_security/succession_config) ||
+          (
+            (!('claimedViaSuccession' in successionDoc()) || successionDoc().claimedViaSuccession == false)
+            && (
+              !('primarySuperAdminUid' in successionDoc()) ||
+              !(successionDoc().primarySuperAdminUid is string) ||
+              successionDoc().primarySuperAdminUid == '' ||
+              (
+                ('primarySuperAdminEmail' in successionDoc())
+                && successionDoc().primarySuperAdminEmail is string
+                && successionDoc().primarySuperAdminEmail.lower() == 'adembadickson@gmail.com'
+              )
+            )
+          )
+        );
     }
 
     function isPrimaryRootOwner() {
@@ -79,8 +103,11 @@ service cloud.firestore {
           isDesignatedInitialRoot() ||
           (
             exists(/databases/$(database)/documents/admin_security/succession_config)
-            && get(/databases/$(database)/documents/admin_security/succession_config).data.primarySuperAdminUid == request.auth.uid
-            && get(/databases/$(database)/documents/admin_security/succession_config).data.primarySuperAdminEmail.lower() == request.auth.token.email.lower()
+            && ('primarySuperAdminUid' in successionDoc())
+            && successionDoc().primarySuperAdminUid == request.auth.uid
+            && ('primarySuperAdminEmail' in successionDoc())
+            && successionDoc().primarySuperAdminEmail is string
+            && successionDoc().primarySuperAdminEmail.lower() == request.auth.token.email.lower()
           )
         );
     }
@@ -95,7 +122,10 @@ service cloud.firestore {
           && adminDoc().adminLevel == 'super_admin'
           && (
             !exists(/databases/$(database)/documents/admin_security/succession_config) ||
-            get(/databases/$(database)/documents/admin_security/succession_config).data.primarySuperAdminUid == request.auth.uid
+            (
+              ('primarySuperAdminUid' in successionDoc()) &&
+              successionDoc().primarySuperAdminUid == request.auth.uid
+            )
           )
         )
       );
@@ -1432,11 +1462,15 @@ service cloud.firestore {
           isSuperAdmin() ||
           (isSystemAdmin()
             && exists(/databases/$(database)/documents/admin_security/succession_config)
-            && get(/databases/$(database)/documents/admin_security/succession_config).data.designatedSuccessorUid == request.auth.uid)
+            && ('designatedSuccessorUid' in successionDoc())
+            && successionDoc().designatedSuccessorUid == request.auth.uid)
         )) ||
         (docId == 'succession_config' && (
           isSuperAdmin() ||
-          (isSystemAdmin() && resource.data.designatedSuccessorUid == request.auth.uid)
+          (isSystemAdmin()
+            && resource != null
+            && ('designatedSuccessorUid' in resource.data)
+            && resource.data.designatedSuccessorUid == request.auth.uid)
         ))
       );
       allow list: if false;
@@ -1455,7 +1489,8 @@ service cloud.firestore {
             isSuperAdmin() ||
             (isSystemAdmin()
               && exists(/databases/$(database)/documents/admin_security/succession_config)
-              && get(/databases/$(database)/documents/admin_security/succession_config).data.designatedSuccessorUid == request.auth.uid)
+              && ('designatedSuccessorUid' in successionDoc())
+              && successionDoc().designatedSuccessorUid == request.auth.uid)
           )
           && isValidRecoveryLockout(incoming())
           && incoming().lastAttemptByUid == request.auth.uid
@@ -1488,7 +1523,8 @@ service cloud.firestore {
             isSuperAdmin() ||
             (isSystemAdmin()
               && exists(/databases/$(database)/documents/admin_security/succession_config)
-              && get(/databases/$(database)/documents/admin_security/succession_config).data.designatedSuccessorUid == request.auth.uid)
+              && ('designatedSuccessorUid' in successionDoc())
+              && successionDoc().designatedSuccessorUid == request.auth.uid)
           )
           && isValidRecoveryLockout(incoming())
           && incoming().lastAttemptByUid == request.auth.uid

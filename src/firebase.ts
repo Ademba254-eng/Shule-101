@@ -505,11 +505,11 @@ async function bootstrapRootAdminViaGoogleClient(
         error: '403 Forbidden: Account status is revoked.',
       };
     }
-    if (succSnap?.exists()) {
-      const sData = succSnap.data();
+    const sData = succSnap?.exists() ? succSnap.data() : null;
+    if (sData) {
       if (
-        sData?.claimedViaSuccession === true &&
-        sData?.primarySuperAdminUid &&
+        sData.claimedViaSuccession === true &&
+        sData.primarySuperAdminUid &&
         sData.primarySuperAdminUid !== uid
       ) {
         return {
@@ -518,20 +518,43 @@ async function bootstrapRootAdminViaGoogleClient(
             '403 Forbidden: Super Admin leadership was transferred via succession and cannot be reclaimed.',
         };
       }
+      if (
+        sData.primarySuperAdminUid &&
+        sData.primarySuperAdminUid !== uid &&
+        String(sData.primarySuperAdminEmail || '').trim().toLowerCase() !== emailLower
+      ) {
+        return {
+          ok: false,
+          error:
+            '403 Forbidden: Super Admin ownership has already been transferred to another administrator.',
+        };
+      }
     }
 
     const batch = writeBatch(db);
     let hasWrites = false;
 
-    if (!succSnap || !succSnap.exists()) {
-      batch.set(succRef, {
-        primarySuperAdminUid: uid,
-        primarySuperAdminEmail: emailLower,
-        successionEnabled: false,
-        claimedViaSuccession: false,
-        updatedByUid: uid,
-        updatedAt: serverTimestamp(),
-      });
+    const succNeedsInitOrUidBind =
+      !succSnap ||
+      !succSnap.exists() ||
+      (sData?.claimedViaSuccession !== true &&
+        sData?.primarySuperAdminUid !== uid &&
+        (!sData?.primarySuperAdminEmail ||
+          String(sData.primarySuperAdminEmail).trim().toLowerCase() === emailLower));
+
+    if (succNeedsInitOrUidBind) {
+      batch.set(
+        succRef,
+        {
+          primarySuperAdminUid: uid,
+          primarySuperAdminEmail: emailLower,
+          successionEnabled: Boolean(sData?.successionEnabled),
+          claimedViaSuccession: false,
+          updatedByUid: uid,
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
       hasWrites = true;
     }
 
@@ -557,6 +580,7 @@ async function bootstrapRootAdminViaGoogleClient(
       !dirData ||
       dirData.role !== 'admin' ||
       dirData.staffDivision !== 'admin' ||
+      dirData.accountStatus !== 'active' ||
       dirData.schoolId ||
       dirData.schoolName ||
       dirData.emailVerified !== true
@@ -679,6 +703,8 @@ export async function checkIsFirebaseAdmin(fbUser: FirebaseUser | null): Promise
 
   const emailLower = (fbUser.email || '').trim().toLowerCase();
 
+  let dirNeedsRootRepair = false;
+
   // 1. Immediate session & directory revocation check (/admin_revocations/{uid} + /user_directory/{uid})
   try {
     const [revSnap, dirSnap] = await Promise.all([
@@ -686,14 +712,31 @@ export async function checkIsFirebaseAdmin(fbUser: FirebaseUser | null): Promise
       getDoc(doc(db, 'user_directory', fbUser.uid)),
     ]);
 
-    if (dirSnap.exists() && dirSnap.data()?.accountStatus === 'revoked') {
-      return {
-        isAdmin: false,
-        isRootOwner: false,
-        adminLevel: null,
-        revokedSessionBlocked: true,
-        adminRecord: null,
-      };
+    if (dirSnap.exists()) {
+      const dirData = dirSnap.data();
+      if (dirData?.accountStatus === 'revoked') {
+        return {
+          isAdmin: false,
+          isRootOwner: false,
+          adminLevel: null,
+          revokedSessionBlocked: true,
+          adminRecord: null,
+        };
+      }
+      if (
+        fbUser.uid === ROOT_ADMIN_UID &&
+        emailLower === ROOT_ADMIN_EMAIL &&
+        (dirData?.role !== 'admin' ||
+          dirData?.staffDivision !== 'admin' ||
+          dirData?.accountStatus !== 'active' ||
+          dirData?.schoolId ||
+          dirData?.schoolName ||
+          dirData?.emailVerified !== true)
+      ) {
+        dirNeedsRootRepair = true;
+      }
+    } else if (fbUser.uid === ROOT_ADMIN_UID && emailLower === ROOT_ADMIN_EMAIL) {
+      dirNeedsRootRepair = true;
     }
 
     if (revSnap.exists()) {
@@ -734,6 +777,7 @@ export async function checkIsFirebaseAdmin(fbUser: FirebaseUser | null): Promise
     let hasSuccessionDoc = false;
     let primarySuperAdminUid = '';
     let primarySuperAdminEmail = '';
+    let claimedViaSuccession = false;
     try {
       const succSnap = await getDoc(doc(db, 'admin_security', 'succession_config'));
       if (succSnap.exists()) {
@@ -741,6 +785,7 @@ export async function checkIsFirebaseAdmin(fbUser: FirebaseUser | null): Promise
         const d = succSnap.data();
         primarySuperAdminUid = String(d.primarySuperAdminUid || '').trim();
         primarySuperAdminEmail = String(d.primarySuperAdminEmail || '').trim().toLowerCase();
+        claimedViaSuccession = d.claimedViaSuccession === true;
       }
     } catch {
       // Expected for non-super-admins / non-designated successors
@@ -752,20 +797,29 @@ export async function checkIsFirebaseAdmin(fbUser: FirebaseUser | null): Promise
       hasSuccessionDoc,
       primarySuperAdminUid,
       primarySuperAdminEmail,
+      claimedViaSuccession,
     };
   };
 
   let state = await readAdminDocs();
   let provisioningError: string | undefined;
 
-  // 3. If the authoritative Root Super Admin (anchored by UID + verified email) lacks /admins/{uid} or succession anchor,
-  //    provision directly using the caller's own verified Google-authenticated Firebase identity first,
-  //    falling back to the server-side Admin SDK endpoint (/api/admin/bootstrap-root) only if needed.
-  if (
+  const canProvisionOrRepairRoot =
     fbUser.uid === ROOT_ADMIN_UID &&
     emailLower === ROOT_ADMIN_EMAIL &&
-    (!state.adminSnapExists || !state.hasSuccessionDoc) &&
-    (!state.hasSuccessionDoc || state.primarySuperAdminUid === fbUser.uid)
+    (!state.hasSuccessionDoc ||
+      state.primarySuperAdminUid === fbUser.uid ||
+      (!state.claimedViaSuccession &&
+        (!state.primarySuperAdminEmail || state.primarySuperAdminEmail === ROOT_ADMIN_EMAIL)));
+
+  // 3. If the authoritative Root Super Admin (anchored by UID + verified email) lacks /admins/{uid},
+  //    succession anchor, or clean user_directory status, provision/repair directly using their verified Google identity.
+  if (
+    canProvisionOrRepairRoot &&
+    (!state.adminSnapExists ||
+      !state.hasSuccessionDoc ||
+      state.primarySuperAdminUid !== fbUser.uid ||
+      dirNeedsRootRepair)
   ) {
     const clientBootRes = await bootstrapRootAdminViaGoogleClient(fbUser);
     if (clientBootRes.ok) {
@@ -1021,6 +1075,7 @@ export async function loadFirebaseUserProfile(
             adminCheck.isRootOwner &&
             (dirData?.role !== 'admin' ||
               dirData?.staffDivision !== 'admin' ||
+              dirData?.accountStatus !== 'active' ||
               dirData?.schoolId ||
               dirData?.schoolName ||
               (fbUser.emailVerified && dirData?.emailVerified !== true))

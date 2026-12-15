@@ -340,7 +340,11 @@ function evalFirestoreRule(
     isNotRevoked &&
     uid === 'kFi7bEcoEzPsp2c9hwMTBIG58V42' &&
     emailLower === 'adembadickson@gmail.com' &&
-    !succ;
+    (!succ ||
+      (!succ.claimedViaSuccession &&
+        (!succ.primarySuperAdminUid ||
+          typeof succ.primarySuperAdminUid !== 'string' ||
+          String(succ.primarySuperAdminEmail || '').toLowerCase() === 'adembadickson@gmail.com')));
   const isPrimaryRootOwner =
     isVerified &&
     isNotRevoked &&
@@ -1499,7 +1503,7 @@ async function main() {
         'PERMISSION_DENIED'
       );
 
-      // Once succession transfers leadership to another UID, original root UID cannot re-bootstrap
+      // Once succession transfers leadership to another UID, original root UID cannot re-bootstrap or read recovery_config
       freshStore.admin_security.succession_config = {
         primarySuperAdminUid: 'successor-uid-999',
         primarySuperAdminEmail: 'successor@shule101.edu',
@@ -1516,6 +1520,47 @@ async function main() {
           __withSuccessionConfig: true,
         }),
         'PERMISSION_DENIED'
+      );
+      assert.strictEqual(
+        evalFirestoreRule(freshStore, verifiedRootCtx, 'get', 'admin_security/recovery_config'),
+        'PERMISSION_DENIED'
+      );
+
+      // Regression: Legacy /user_directory/{uid} without accountStatus + pre-UID-anchored succession_config
+      // must NOT block verified Google Root Super Admin from reading admin_security/recovery_config
+      const legacyStore = createInitialFirestoreStore();
+      legacyStore.user_directory['kFi7bEcoEzPsp2c9hwMTBIG58V42'] = {
+        uid: 'kFi7bEcoEzPsp2c9hwMTBIG58V42',
+        email: 'adembadickson@gmail.com',
+        displayName: 'Dickson Ademba',
+        role: 'staff',
+        staffDivision: 'principal',
+        schoolId: 'sch-01',
+        schoolName: 'Shule 101 Academy',
+        emailVerified: true,
+        // intentionally omitting accountStatus to reproduce legacy doc bug
+      };
+      legacyStore.admin_security.succession_config = {
+        primarySuperAdminUid: 'root-super-uid-001',
+        primarySuperAdminEmail: 'adembadickson@gmail.com',
+        successionEnabled: false,
+        claimedViaSuccession: false,
+      };
+      assert.strictEqual(
+        evalFirestoreRule(legacyStore, verifiedRootCtx, 'get', 'admin_security/recovery_config'),
+        'ALLOW'
+      );
+      assert.strictEqual(
+        evalFirestoreRule(legacyStore, verifiedRootCtx, 'update', 'user_directory/kFi7bEcoEzPsp2c9hwMTBIG58V42', {
+          uid: 'kFi7bEcoEzPsp2c9hwMTBIG58V42',
+          email: 'adembadickson@gmail.com',
+          displayName: 'Dickson Ademba',
+          role: 'admin',
+          staffDivision: 'admin',
+          emailVerified: true,
+          accountStatus: 'active',
+        }),
+        'ALLOW'
       );
     });
   } finally {
