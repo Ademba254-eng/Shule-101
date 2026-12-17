@@ -3469,6 +3469,14 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
 
   const refreshEmailVerification = useCallback(async (): Promise<boolean> => {
     const verified = await refreshFirebaseEmailVerification();
+    if (verified && auth.currentUser) {
+      const refreshedAccount = await loadFirebaseUserProfile(auth.currentUser).catch(() => null);
+      if (refreshedAccount) {
+        setCurrentUser(refreshedAccount);
+        writeStoredJson(STORAGE_KEYS.AUTH_USER, refreshedAccount);
+        return true;
+      }
+    }
     setCurrentUser((prev) => {
       if (!prev) return prev;
       const updated = { ...prev, emailVerified: verified };

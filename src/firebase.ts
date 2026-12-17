@@ -9,6 +9,7 @@ import {
   reauthenticateWithCredential,
   reauthenticateWithPopup,
   linkWithCredential,
+  linkWithPopup,
   updatePassword,
   sendPasswordResetEmail,
   sendEmailVerification,
@@ -1507,6 +1508,8 @@ export async function refreshFirebaseEmailVerification(): Promise<boolean> {
   if (!auth.currentUser) return false;
   await reload(auth.currentUser);
   if (auth.currentUser.emailVerified) {
+    // Force-refresh ID token JWT so Firestore rules immediately see email_verified === true
+    await auth.currentUser.getIdToken(true);
     try {
       const dirRef = doc(db, 'user_directory', auth.currentUser.uid);
       const dirSnap = await getDoc(dirRef);
@@ -1521,6 +1524,53 @@ export async function refreshFirebaseEmailVerification(): Promise<boolean> {
     }
   }
   return auth.currentUser.emailVerified;
+}
+
+export async function verifyEmailWithGooglePopup(
+  fallbackDefaults?: FirebaseProfileDefaults
+): Promise<boolean> {
+  const current = auth.currentUser;
+  let verifiedUser: FirebaseUser;
+
+  if (current) {
+    const hasGoogle = current.providerData?.some((p) => p.providerId === 'google.com') ?? false;
+    if (hasGoogle) {
+      await reload(current);
+      if (current.emailVerified) {
+        await current.getIdToken(true);
+        return true;
+      }
+    }
+
+    try {
+      const linked = await linkWithPopup(current, googleProvider);
+      await reload(linked.user);
+      await linked.user.getIdToken(true);
+      verifiedUser = linked.user;
+    } catch (err: any) {
+      const code = String(err?.code || '');
+      if (
+        code === 'auth/credential-already-in-use' ||
+        code === 'auth/email-already-in-use' ||
+        code === 'auth/provider-already-linked'
+      ) {
+        const signedIn = await signInWithPopup(auth, googleProvider);
+        await signedIn.user.getIdToken(true);
+        verifiedUser = signedIn.user;
+      } else {
+        throw err;
+      }
+    }
+  } else {
+    const signedIn = await signInWithPopup(auth, googleProvider);
+    await signedIn.user.getIdToken(true);
+    verifiedUser = signedIn.user;
+  }
+
+  if (verifiedUser.emailVerified) {
+    await loadFirebaseUserProfile(verifiedUser, fallbackDefaults);
+  }
+  return Boolean(verifiedUser.emailVerified);
 }
 
 // Owner-safe profile sync: restricted exclusively to displayName & avatar (no role/division/school/studentId escalation)
@@ -3188,15 +3238,24 @@ export function mapFirebaseAuthError(error: unknown): string {
     case 'auth/weak-password':
       return 'Password must be at least 6 characters long.';
     case 'auth/too-many-requests':
-      return 'Too many attempts detected. Please wait a few minutes or reset your password.';
+      return 'Too many attempts detected from this browser. Wait a few minutes before retrying or requesting another email.';
     case 'auth/requires-recent-login':
       return 'For security, please re-verify your credentials to continue.';
     case 'auth/user-mismatch':
       return 'The selected Google account does not match your currently signed-in administrator account.';
     case 'auth/popup-closed-by-user':
       return 'Google sign-in popup was closed before completing authentication.';
+    case 'auth/cancelled-popup-request':
+      return 'Sign-in popup was interrupted by another request. Close any open popup and try again.';
     case 'auth/popup-blocked':
-      return 'Your browser blocked the Google sign-in popup. Please allow popups for this site and try again.';
+      return 'Your browser blocked the Google sign-in popup. Allow popups for this site (or open the app in its own browser tab) and try again.';
+    case 'auth/unauthorized-domain': {
+      const host = typeof window !== 'undefined' ? window.location.hostname : 'this app domain';
+      return `Domain "${host}" is not authorized in Firebase Authentication. Add it in Firebase Console -> Authentication -> Settings -> Authorized domains.`;
+    }
+    case 'auth/account-exists-with-different-credential':
+    case 'auth/credential-already-in-use':
+      return 'This Google account is already registered. Sign out or use "Access First Time with Verified Email (Google)" directly.';
     case 'auth/operation-not-allowed':
       return 'Email/Password sign-in is not yet enabled in Firebase Console (Authentication -> Sign-in method -> Email/Password). Enable it or use Continue with Google.';
     case 'auth/network-request-failed':
@@ -3204,6 +3263,10 @@ export function mapFirebaseAuthError(error: unknown): string {
     default:
       if (msg.includes('operation-not-allowed')) {
         return 'Email/Password sign-in is not yet enabled in Firebase Console (Authentication -> Sign-in method -> Email/Password).';
+      }
+      if (msg.includes('unauthorized-domain')) {
+        const host = typeof window !== 'undefined' ? window.location.hostname : 'this app domain';
+        return `Domain "${host}" is not authorized in Firebase Authentication. Add it in Firebase Console -> Authentication -> Settings -> Authorized domains.`;
       }
       return msg || 'Authentication failed. Please try again.';
   }
