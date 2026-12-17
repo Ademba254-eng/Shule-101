@@ -8,6 +8,16 @@ import http from 'http';
 
 import { DIRTY_DOZEN_PAYLOADS, SEVEN_REQUIRED_SCENARIOS } from '../firestore.rules.test';
 import type { Env as WorkerEnv, D1Database, D1PreparedStatement } from '../cloudflare/worker';
+import {
+  TOTP_ISSUER_NAME,
+  generateTotpSecretBase32,
+  normalizeTotpSecretBase32,
+  formatTotpSecretGrouped,
+  buildTotpOtpAuthUri,
+  computeTotpForCounter,
+  verifyTotpCode,
+} from '../src/utils/totp';
+import { generateQrMatrix, buildQrSvgPath } from '../src/utils/qrCodeSvg';
 
 // ============================================================================
 // 1. REAL EPHEMERAL RSA-2048 + X.509 CERT + JWK GENERATOR FOR RS256 TOKENS
@@ -111,6 +121,8 @@ interface SimFirestoreStore {
   fee_invoices: Record<string, any>;
   admin_audit_logs: Record<string, any>;
   schools: Record<string, any>;
+  admin_usernames: Record<string, any>;
+  user_private_portal_credentials: Record<string, any>;
 }
 
 const VALID_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
@@ -309,6 +321,8 @@ function createInitialFirestoreStore(): SimFirestoreStore {
     admin_audit_logs: {
       'log-1': { logId: 'log-1', eventType: 'ROOT_SUPER_ADMIN_PROVISIONED', actorUid: 'root-super-uid-001' },
     },
+    admin_usernames: {},
+    user_private_portal_credentials: {},
   };
 }
 
@@ -443,6 +457,76 @@ function evalFirestoreRule(
 
   if (col === 'users' && parts.length === 4 && parts[2] === 'private' && parts[3] === 'info') {
     if (operation === 'get') return uid === docId || isSuperOrSystem ? allow() : deny();
+    return deny();
+  }
+
+  if (col === 'users' && parts.length === 4 && parts[2] === 'private' && parts[3] === 'portal_credentials') {
+    if (operation === 'list' || operation === 'delete') return deny();
+    if (operation === 'get') return uid === docId && isAnyAdmin ? allow() : deny();
+    if (operation === 'create' || operation === 'update') {
+      const validCreds =
+        VALID_ID_RE.test(docId) &&
+        uid === docId &&
+        isAnyAdmin &&
+        payload.uid === docId &&
+        typeof payload.username === 'string' &&
+        /^[a-z0-9._-]{3,40}$/.test(payload.username) &&
+        typeof payload.usernameHash === 'string' &&
+        /^[a-f0-9]{64}$/.test(payload.usernameHash) &&
+        String(payload.email || '').toLowerCase() === emailLower;
+      return validCreds ? allow() : deny();
+    }
+    return deny();
+  }
+
+  if (col === 'users' && parts.length === 4 && parts[2] === 'private' && parts[3] === 'totp') {
+    if (operation === 'list' || operation === 'delete') return deny();
+    if (operation === 'get') return uid === docId && isAnyAdmin ? allow() : deny();
+    if (operation === 'create' || operation === 'update') {
+      const validTotp =
+        VALID_ID_RE.test(docId) &&
+        uid === docId &&
+        isAnyAdmin &&
+        payload.uid === docId &&
+        typeof payload.secretBase32 === 'string' &&
+        /^[A-Z2-7]{16,64}$/.test(payload.secretBase32) &&
+        typeof payload.enabled === 'boolean' &&
+        typeof payload.failedAttempts === 'number' &&
+        payload.failedAttempts >= 0 &&
+        payload.failedAttempts <= 25;
+      return validTotp ? allow() : deny();
+    }
+    return deny();
+  }
+
+  if (col === 'admin_usernames') {
+    if (operation === 'list') return deny();
+    const isValidHash = typeof docId === 'string' && /^[a-f0-9]{64}$/.test(docId);
+    if (!isValidHash) return deny();
+    if (operation === 'get') return allow();
+    if (operation === 'create') {
+      return isAnyAdmin &&
+        payload.usernameHash === docId &&
+        payload.uid === uid &&
+        String(payload.email || '').toLowerCase() === emailLower
+        ? allow()
+        : deny();
+    }
+    if (operation === 'update') {
+      const existing = store.admin_usernames[docId];
+      return isAnyAdmin &&
+        existing &&
+        existing.uid === uid &&
+        payload.usernameHash === docId &&
+        payload.uid === uid &&
+        String(payload.email || '').toLowerCase() === emailLower
+        ? allow()
+        : deny();
+    }
+    if (operation === 'delete') {
+      const existing = store.admin_usernames[docId];
+      return isAnyAdmin && existing && existing.uid === uid ? allow() : deny();
+    }
     return deny();
   }
 
@@ -1563,6 +1647,186 @@ async function main() {
         'ALLOW'
       );
     });
+
+    // ------------------------------------------------------------------------
+    // F. Admin Username/Password Credential Rules & RFC 6238 TOTP 2FA Security
+    // ------------------------------------------------------------------------
+    await checkAsync('Admin username mapping rules & owner-only portal_credentials rules enforce strict isolation', async () => {
+      const rootCtx: SimUserContext = {
+        uid: 'kFi7bEcoEzPsp2c9hwMTBIG58V42',
+        email: 'adembadickson@gmail.com',
+        emailVerified: true,
+      };
+      const sysCtx: SimUserContext = {
+        uid: 'sys-admin-uid-006',
+        email: 'sysadmin@shule101.edu',
+        emailVerified: true,
+      };
+      const ordCtx: SimUserContext = {
+        uid: 'ordinary-user-uid-002',
+        email: 'ordinary.user@shule101.edu',
+        emailVerified: true,
+      };
+      const usernameHash = crypto.createHash('sha256').update('dickson.ademba').digest('hex');
+
+      // Enumeration / list denied; invalid non-64-hex doc IDs denied
+      assert.strictEqual(evalFirestoreRule(store, rootCtx, 'list', 'admin_usernames'), 'PERMISSION_DENIED');
+      assert.strictEqual(evalFirestoreRule(store, rootCtx, 'get', 'admin_usernames/not-a-sha256-hash'), 'PERMISSION_DENIED');
+
+      // Ordinary non-admin cannot register a username mapping or portal credentials
+      assert.strictEqual(
+        evalFirestoreRule(store, ordCtx, 'create', `admin_usernames/${usernameHash}`, {
+          usernameHash,
+          uid: 'ordinary-user-uid-002',
+          email: 'ordinary.user@shule101.edu',
+        }),
+        'PERMISSION_DENIED'
+      );
+      assert.strictEqual(
+        evalFirestoreRule(store, ordCtx, 'create', 'users/ordinary-user-uid-002/private/portal_credentials', {
+          uid: 'ordinary-user-uid-002',
+          username: 'ordinary.user',
+          usernameHash,
+          email: 'ordinary.user@shule101.edu',
+        }),
+        'PERMISSION_DENIED'
+      );
+
+      // Verified Root Admin can create their own username mapping & owner-only portal_credentials
+      assert.strictEqual(
+        evalFirestoreRule(store, rootCtx, 'create', `admin_usernames/${usernameHash}`, {
+          usernameHash,
+          uid: 'kFi7bEcoEzPsp2c9hwMTBIG58V42',
+          email: 'adembadickson@gmail.com',
+        }),
+        'ALLOW'
+      );
+      store.admin_usernames[usernameHash] = {
+        usernameHash,
+        uid: 'kFi7bEcoEzPsp2c9hwMTBIG58V42',
+        email: 'adembadickson@gmail.com',
+      };
+      assert.strictEqual(evalFirestoreRule(store, ordCtx, 'get', `admin_usernames/${usernameHash}`), 'ALLOW');
+
+      // Other admins cannot overwrite/delete someone else's username mapping or read someone else's portal_credentials
+      assert.strictEqual(
+        evalFirestoreRule(store, sysCtx, 'update', `admin_usernames/${usernameHash}`, {
+          usernameHash,
+          uid: 'sys-admin-uid-006',
+          email: 'sysadmin@shule101.edu',
+        }),
+        'PERMISSION_DENIED'
+      );
+      assert.strictEqual(evalFirestoreRule(store, sysCtx, 'delete', `admin_usernames/${usernameHash}`), 'PERMISSION_DENIED');
+      assert.strictEqual(
+        evalFirestoreRule(store, sysCtx, 'get', 'users/kFi7bEcoEzPsp2c9hwMTBIG58V42/private/portal_credentials'),
+        'PERMISSION_DENIED'
+      );
+      assert.strictEqual(
+        evalFirestoreRule(store, rootCtx, 'create', 'users/kFi7bEcoEzPsp2c9hwMTBIG58V42/private/portal_credentials', {
+          uid: 'kFi7bEcoEzPsp2c9hwMTBIG58V42',
+          username: 'dickson.ademba',
+          usernameHash,
+          email: 'adembadickson@gmail.com',
+        }),
+        'ALLOW'
+      );
+      assert.strictEqual(
+        evalFirestoreRule(store, rootCtx, 'get', 'users/kFi7bEcoEzPsp2c9hwMTBIG58V42/private/portal_credentials'),
+        'ALLOW'
+      );
+    });
+
+    await checkAsync('RFC 6238 TOTP crypto, local QR SVG generation, private/totp isolation, & decommissioned OTP routes', async () => {
+      // 1. RFC 6238 SHA-1 known test vector: ASCII "12345678901234567890" -> Base32 "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
+      const rfcVectorSecret = 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ';
+      const rfcVectorCode = await computeTotpForCounter(rfcVectorSecret, 1); // T = 59s -> counter 1 -> 94287082 mod 10^6
+      assert.strictEqual(rfcVectorCode, '287082');
+
+      // 2. Random Base32 generation, normalization, grouped display, and clock-skew verification window
+      const generatedSecret = generateTotpSecretBase32(20);
+      assert.match(generatedSecret, /^[A-Z2-7]{32}$/);
+      const grouped = formatTotpSecretGrouped(generatedSecret);
+      assert.strictEqual(normalizeTotpSecretBase32(grouped.toLowerCase()), generatedSecret);
+
+      const baseTimeMs = 1_765_958_400_000; // exact 30s boundary
+      const baseCounter = Math.floor(baseTimeMs / 1000 / 30);
+      const currentCode = await computeTotpForCounter(generatedSecret, baseCounter);
+      assert.match(currentCode, /^\d{6}$/);
+      assert.strictEqual(await verifyTotpCode(generatedSecret, currentCode, 1, baseTimeMs), true);
+      assert.strictEqual(await verifyTotpCode(generatedSecret, currentCode, 1, baseTimeMs + 30_000), true);
+      assert.strictEqual(await verifyTotpCode(generatedSecret, currentCode, 1, baseTimeMs + 90_000), false);
+      const wrongCode = currentCode === '000000' ? '111111' : '000000';
+      assert.strictEqual(await verifyTotpCode(generatedSecret, wrongCode, 1, baseTimeMs), false);
+      assert.strictEqual(await verifyTotpCode(generatedSecret, '12345', 1, baseTimeMs), false);
+
+      // 3. otpauth:// URI formatting & ISO/IEC 18004 local SVG QR matrix rendering
+      const otpAuthUri = buildTotpOtpAuthUri({
+        issuer: TOTP_ISSUER_NAME,
+        accountEmail: 'adembadickson@gmail.com',
+        secretBase32: generatedSecret,
+      });
+      assert.ok(otpAuthUri.startsWith('otpauth://totp/'));
+      assert.ok(otpAuthUri.includes(`secret=${generatedSecret}`));
+      assert.ok(otpAuthUri.includes('issuer=Shule%20101%20Admin'));
+      assert.ok(otpAuthUri.includes('algorithm=SHA1&digits=6&period=30'));
+
+      const qrMatrix = generateQrMatrix(otpAuthUri);
+      assert.ok(qrMatrix.version >= 1 && qrMatrix.version <= 10);
+      assert.strictEqual(qrMatrix.size, 17 + 4 * qrMatrix.version);
+      assert.strictEqual(qrMatrix.modules.length, qrMatrix.size);
+      const qrPath = buildQrSvgPath(qrMatrix);
+      assert.ok(qrPath.length > 100 && qrPath.startsWith('M'));
+
+      // 4. Owner-only Firestore rule isolation for /users/{uid}/private/totp
+      const rootCtx: SimUserContext = {
+        uid: 'kFi7bEcoEzPsp2c9hwMTBIG58V42',
+        email: 'adembadickson@gmail.com',
+        emailVerified: true,
+      };
+      const sysCtx: SimUserContext = {
+        uid: 'sys-admin-uid-006',
+        email: 'sysadmin@shule101.edu',
+        emailVerified: true,
+      };
+      const ordCtx: SimUserContext = {
+        uid: 'ordinary-user-uid-002',
+        email: 'ordinary.user@shule101.edu',
+        emailVerified: true,
+      };
+      assert.strictEqual(
+        evalFirestoreRule(store, rootCtx, 'create', 'users/kFi7bEcoEzPsp2c9hwMTBIG58V42/private/totp', {
+          uid: 'kFi7bEcoEzPsp2c9hwMTBIG58V42',
+          secretBase32: generatedSecret,
+          enabled: true,
+          failedAttempts: 0,
+        }),
+        'ALLOW'
+      );
+      assert.strictEqual(
+        evalFirestoreRule(store, rootCtx, 'get', 'users/kFi7bEcoEzPsp2c9hwMTBIG58V42/private/totp'),
+        'ALLOW'
+      );
+      assert.strictEqual(
+        evalFirestoreRule(store, sysCtx, 'get', 'users/kFi7bEcoEzPsp2c9hwMTBIG58V42/private/totp'),
+        'PERMISSION_DENIED'
+      );
+      assert.strictEqual(
+        evalFirestoreRule(store, ordCtx, 'create', 'users/ordinary-user-uid-002/private/totp', {
+          uid: 'ordinary-user-uid-002',
+          secretBase32: generatedSecret,
+          enabled: true,
+          failedAttempts: 0,
+        }),
+        'PERMISSION_DENIED'
+      );
+
+      // 5. Removed legacy Email OTP endpoints must stay disabled (404) on both Express and Cloudflare Worker
+      assert.strictEqual((await callExpress('POST', '/api/admin/otp/send', rootToken)).status, 404);
+      assert.strictEqual((await callExpress('POST', '/api/admin/otp/verify', rootToken, { code: '123456' })).status, 404);
+      assert.strictEqual((await callWorker('POST', '/api/admin/otp/send', rootToken)).status, 404);
+      assert.strictEqual((await callWorker('POST', '/api/admin/otp/verify', rootToken, { code: '123456' })).status, 404);
+    });
   } finally {
     globalThis.fetch = originalFetch;
     await new Promise<void>((resolve) => server.close(() => resolve()));
@@ -1570,7 +1834,7 @@ async function main() {
 
   console.log(`\nSecurity Verification Passed: ${results.length}/${results.length} checks succeeded.`);
   console.log(
-    `Verified Scenarios: 1..7 + All ${DIRTY_DOZEN_PAYLOADS.length} DirtyDozen payloads + Express + Worker + Google Root Bootstrap + Admin SDK invariants.`
+    `Verified Scenarios: 1..7 + All ${DIRTY_DOZEN_PAYLOADS.length} DirtyDozen payloads + Express + Worker + RFC 6238 TOTP + Google Root Bootstrap + Admin SDK invariants.`
   );
 }
 

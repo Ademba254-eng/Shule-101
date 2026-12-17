@@ -64,6 +64,15 @@ import {
 } from '../data/mockSubscriptions';
 import { getTeacherForGradeAndSection } from '../utils/teacherAssignment';
 import {
+  STORAGE_KEYS,
+  readStoredJson,
+  writeStoredJson,
+  removeStoredKey,
+  normalizeArrayWithSchoolId,
+  computeLetterGradeAndGpa,
+  buildBaselineAcademicRecord,
+} from '../utils/schoolStorage';
+import {
   syncDatabaseToCloudflare,
   pullDatabaseFromCloudflare,
   getCloudflareConfig,
@@ -305,119 +314,19 @@ interface SchoolContextType {
 
 const SchoolContext = createContext<SchoolContextType | undefined>(undefined);
 
-const STORAGE_KEYS = {
-  STUDENTS: 'edupulse_students_v1',
-  ACADEMICS: 'edupulse_academics_v1',
-  ATTENDANCE: 'edupulse_attendance_v1',
-  INVOICES: 'edupulse_invoices_v1',
-  THREADS: 'edupulse_threads_v1',
-  MESSAGES: 'edupulse_messages_v1',
-  ANNOUNCEMENTS: 'edupulse_announcements_v1',
-  ROLE: 'edupulse_role_v1',
-  PARENT_STUDENT: 'edupulse_parent_student_v1',
-  AUTH_USER: 'shule_101_auth_user_v1',
-  SCHOOL: 'shule_101_active_school_v1',
-  ADMIN_SESSION: 'shule_101_admin_session_v1',
-  AUDIT_LOGS: 'shule_101_audit_logs_v1',
-  SYSTEM_USERS: 'shule_101_system_users_v1',
-  REGISTERED_SCHOOLS: 'shule_101_registered_schools_v1',
-  SUBSCRIPTIONS: 'shule_101_subscriptions_v1',
-  PARENT_STUDENT_MAPPINGS: 'shule_101_parent_student_mappings_v1',
-  EMERGENCY: 'shule_101_emergency_broadcast_v1',
-  RECEIPT_CONFIG: 'shule_101_receipt_config_v1',
-  CBC_REPORT_CARD_CONFIG: 'shule_101_cbc_report_config_v1',
-  LEGAL_CONSENTS: 'shule_101_legal_consents_v1',
-};
-
-function buildBaselineAcademicRecord(student: Student): StudentAcademicRecord {
-  const teacher = student.assignedTeacher || getTeacherForGradeAndSection(student.grade, student.section);
-  return {
-    schoolId: student.schoolId || 'sch-01',
-    studentId: student.id,
-    term: 'Term 2',
-    academicYear: '2025/2026',
-    overallGpa: 3.55,
-    rank: 6,
-    totalStudentsInClass: 28,
-    attendancePercentage: 95.0,
-    attendanceDaysPresent: 57,
-    attendanceTotalDays: 60,
-    conductRemarks: `${student.firstName} demonstrates steady engagement, courteous teamwork, and consistent progress across Term 2 strands.`,
-    principalRemarks: 'Satisfactory academic progression recorded. Promoted to continue term coursework.',
-    subjects: [
-      {
-        subjectId: 'sub-math',
-        subjectName: 'Mathematics',
-        teacherName: teacher.name,
-        credits: 4,
-        scores: { test1: 17, test2: 17, midterm: 25, finalExam: 25, assignment: 9 },
-        totalScore: 83,
-        letterGrade: 'B+',
-        gpaPoint: 3.4,
-        remarks: 'Steady problem-solving progress in core mathematical strands.',
-      },
-      {
-        subjectId: 'sub-sci',
-        subjectName: 'Integrated Science',
-        teacherName: teacher.name,
-        credits: 4,
-        scores: { test1: 18, test2: 17, midterm: 25, finalExam: 26, assignment: 9 },
-        totalScore: 85,
-        letterGrade: 'B+',
-        gpaPoint: 3.5,
-        remarks: 'Active participation in laboratory investigations and practicals.',
-      },
-      {
-        subjectId: 'sub-eng',
-        subjectName: 'English & Literature',
-        teacherName: 'Ms. Rebecca Sterling',
-        credits: 3,
-        scores: { test1: 18, test2: 18, midterm: 26, finalExam: 26, assignment: 9 },
-        totalScore: 87,
-        letterGrade: 'A',
-        gpaPoint: 3.8,
-        remarks: 'Articulate reading comprehension and structured written expression.',
-      },
-      {
-        subjectId: 'sub-cs',
-        subjectName: 'Digital Literacy & Studies',
-        teacherName: 'Mr. Alex Zhou',
-        credits: 3,
-        scores: { test1: 17, test2: 18, midterm: 25, finalExam: 26, assignment: 9 },
-        totalScore: 85,
-        letterGrade: 'B+',
-        gpaPoint: 3.5,
-        remarks: 'Good applied competencies in digital coursework.',
-      },
-    ],
-  };
-}
-
 export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
   // Registered Schools list
-  const [registeredSchools, setRegisteredSchools] = useState<RegisteredSchool[]>(() => {
-    const saved = localStorage.getItem(STORAGE_KEYS.REGISTERED_SCHOOLS);
-    if (saved) {
-      try {
-        return JSON.parse(saved);
-      } catch (e) {
-        return REGISTERED_SCHOOLS;
-      }
-    }
-    return REGISTERED_SCHOOLS;
-  });
+  const [registeredSchools, setRegisteredSchools] = useState<RegisteredSchool[]>(() =>
+    readStoredJson(STORAGE_KEYS.REGISTERED_SCHOOLS, REGISTERED_SCHOOLS, (p) =>
+      Array.isArray(p) && p.length > 0 ? (p as RegisteredSchool[]) : null
+    )
+  );
 
-  const [currentSchool, setCurrentSchoolState] = useState<RegisteredSchool>(() => {
-    const saved = localStorage.getItem(STORAGE_KEYS.SCHOOL);
-    if (saved) {
-      try {
-        return JSON.parse(saved);
-      } catch (e) {
-        return DEFAULT_REGISTERED_SCHOOL;
-      }
-    }
-    return DEFAULT_REGISTERED_SCHOOL;
-  });
+  const [currentSchool, setCurrentSchoolState] = useState<RegisteredSchool>(() =>
+    readStoredJson(STORAGE_KEYS.SCHOOL, DEFAULT_REGISTERED_SCHOOL, (p) =>
+      p && typeof p === 'object' && 'id' in p ? (p as RegisteredSchool) : null
+    )
+  );
 
   const setCurrentSchool = (school: RegisteredSchool) => {
     const isAdminActive = Boolean(
@@ -484,21 +393,14 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
   };
 
   // School Subscriptions
-  const [subscriptions, setSubscriptions] = useState<SchoolSubscription[]>(() => {
-    const saved = localStorage.getItem(STORAGE_KEYS.SUBSCRIPTIONS);
-    if (saved) {
-      try {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
-      } catch (e) {
-        return INITIAL_SUBSCRIPTIONS;
-      }
-    }
-    return INITIAL_SUBSCRIPTIONS;
-  });
+  const [subscriptions, setSubscriptions] = useState<SchoolSubscription[]>(() =>
+    readStoredJson(STORAGE_KEYS.SUBSCRIPTIONS, INITIAL_SUBSCRIPTIONS, (p) =>
+      Array.isArray(p) && p.length > 0 ? (p as SchoolSubscription[]) : null
+    )
+  );
 
   useEffect(() => {
-    localStorage.setItem(STORAGE_KEYS.SUBSCRIPTIONS, JSON.stringify(subscriptions));
+    writeStoredJson(STORAGE_KEYS.SUBSCRIPTIONS, subscriptions);
   }, [subscriptions]);
 
   const updateSchoolSubscription = (subscription: SchoolSubscription) => {
@@ -600,21 +502,14 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
   };
 
   // Parent Student Mappings
-  const [parentStudentMappings, setParentStudentMappings] = useState<ParentStudentMapping[]>(() => {
-    const saved = localStorage.getItem(STORAGE_KEYS.PARENT_STUDENT_MAPPINGS);
-    if (saved) {
-      try {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
-      } catch (e) {
-        return INITIAL_PARENT_STUDENT_MAPPINGS;
-      }
-    }
-    return INITIAL_PARENT_STUDENT_MAPPINGS;
-  });
+  const [parentStudentMappings, setParentStudentMappings] = useState<ParentStudentMapping[]>(() =>
+    readStoredJson(STORAGE_KEYS.PARENT_STUDENT_MAPPINGS, INITIAL_PARENT_STUDENT_MAPPINGS, (p) =>
+      Array.isArray(p) && p.length > 0 ? (p as ParentStudentMapping[]) : null
+    )
+  );
 
   useEffect(() => {
-    localStorage.setItem(STORAGE_KEYS.PARENT_STUDENT_MAPPINGS, JSON.stringify(parentStudentMappings));
+    writeStoredJson(STORAGE_KEYS.PARENT_STUDENT_MAPPINGS, parentStudentMappings);
   }, [parentStudentMappings]);
 
   const canManageParentRoster = (): boolean =>
@@ -829,21 +724,14 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
   };
 
   // Fee Receipt Template & Customization Preferences
-  const [feeReceiptConfig, setFeeReceiptConfig] = useState<FeeReceiptTemplateConfig>(() => {
-    const saved = localStorage.getItem(STORAGE_KEYS.RECEIPT_CONFIG);
-    if (saved) {
-      try {
-        const parsed = JSON.parse(saved);
-        if (parsed && parsed.institutionName) return parsed;
-      } catch (e) {
-        return DEFAULT_FEE_RECEIPT_CONFIG;
-      }
-    }
-    return DEFAULT_FEE_RECEIPT_CONFIG;
-  });
+  const [feeReceiptConfig, setFeeReceiptConfig] = useState<FeeReceiptTemplateConfig>(() =>
+    readStoredJson(STORAGE_KEYS.RECEIPT_CONFIG, DEFAULT_FEE_RECEIPT_CONFIG, (p) =>
+      p && typeof p === 'object' && 'institutionName' in p ? (p as FeeReceiptTemplateConfig) : null
+    )
+  );
 
   useEffect(() => {
-    localStorage.setItem(STORAGE_KEYS.RECEIPT_CONFIG, JSON.stringify(feeReceiptConfig));
+    writeStoredJson(STORAGE_KEYS.RECEIPT_CONFIG, feeReceiptConfig);
   }, [feeReceiptConfig]);
 
   const canManageFinanceTemplates = (): boolean =>
@@ -951,24 +839,17 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     setFeeReceiptConfig(newConfig);
   };
 
-  // -------------------------------------------------------------
   // CBC REPORT CARD TEMPLATE & CURRICULUM CONFIGURATION
-  // -------------------------------------------------------------
-  const [cbcReportCardConfig, setCbcReportCardConfig] = useState<CBCReportCardConfig>(() => {
-    const saved = localStorage.getItem(STORAGE_KEYS.CBC_REPORT_CARD_CONFIG);
-    if (saved) {
-      try {
-        const parsed = JSON.parse(saved);
-        if (parsed && parsed.institutionName && parsed.schoolLevel) return parsed;
-      } catch (e) {
-        return DEFAULT_CBC_REPORT_CARD_CONFIG;
-      }
-    }
-    return DEFAULT_CBC_REPORT_CARD_CONFIG;
-  });
+  const [cbcReportCardConfig, setCbcReportCardConfig] = useState<CBCReportCardConfig>(() =>
+    readStoredJson(STORAGE_KEYS.CBC_REPORT_CARD_CONFIG, DEFAULT_CBC_REPORT_CARD_CONFIG, (p) =>
+      p && typeof p === 'object' && 'institutionName' in p && 'schoolLevel' in p
+        ? (p as CBCReportCardConfig)
+        : null
+    )
+  );
 
   useEffect(() => {
-    localStorage.setItem(STORAGE_KEYS.CBC_REPORT_CARD_CONFIG, JSON.stringify(cbcReportCardConfig));
+    writeStoredJson(STORAGE_KEYS.CBC_REPORT_CARD_CONFIG, cbcReportCardConfig);
   }, [cbcReportCardConfig]);
 
   const canManageAcademicTemplates = (): boolean =>
@@ -1125,42 +1006,29 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
 
 
   // System Users (IAM Directory) - merge new built-in demo accounts safely without losing custom entries
-  const [systemUsers, setSystemUsers] = useState<UserAccount[]>(() => {
-    const saved = localStorage.getItem(STORAGE_KEYS.SYSTEM_USERS);
-    if (saved) {
-      try {
-        const parsed = JSON.parse(saved) as UserAccount[];
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          const existingIds = new Set(parsed.map((u) => u.id));
-          const missingBuiltins = DEMO_ACCOUNTS.filter((d) => !existingIds.has(d.id));
-          return [...parsed, ...missingBuiltins];
-        }
-      } catch (e) {
-        return DEMO_ACCOUNTS;
-      }
-    }
-    return DEMO_ACCOUNTS;
-  });
+  const [systemUsers, setSystemUsers] = useState<UserAccount[]>(() =>
+    readStoredJson(STORAGE_KEYS.SYSTEM_USERS, DEMO_ACCOUNTS, (p) => {
+      if (!Array.isArray(p) || p.length === 0) return null;
+      const parsed = p as UserAccount[];
+      const existingIds = new Set(parsed.map((u) => u.id));
+      const missingBuiltins = DEMO_ACCOUNTS.filter((d) => !existingIds.has(d.id));
+      return [...parsed, ...missingBuiltins];
+    })
+  );
 
   useEffect(() => {
-    localStorage.setItem(STORAGE_KEYS.SYSTEM_USERS, JSON.stringify(systemUsers));
+    writeStoredJson(STORAGE_KEYS.SYSTEM_USERS, systemUsers);
   }, [systemUsers]);
 
   // Security Audit Logs
-  const [auditLogs, setAuditLogs] = useState<SecurityAuditLog[]>(() => {
-    const saved = localStorage.getItem(STORAGE_KEYS.AUDIT_LOGS);
-    if (saved) {
-      try {
-        return JSON.parse(saved);
-      } catch (e) {
-        return INITIAL_AUDIT_LOGS;
-      }
-    }
-    return INITIAL_AUDIT_LOGS;
-  });
+  const [auditLogs, setAuditLogs] = useState<SecurityAuditLog[]>(() =>
+    readStoredJson(STORAGE_KEYS.AUDIT_LOGS, INITIAL_AUDIT_LOGS, (p) =>
+      Array.isArray(p) ? (p as SecurityAuditLog[]) : null
+    )
+  );
 
   useEffect(() => {
-    localStorage.setItem(STORAGE_KEYS.AUDIT_LOGS, JSON.stringify(auditLogs));
+    writeStoredJson(STORAGE_KEYS.AUDIT_LOGS, auditLogs);
   }, [auditLogs]);
 
   const logSecurityEvent = useCallback((event: Omit<SecurityAuditLog, 'id' | 'timestamp'>) => {
@@ -1279,7 +1147,7 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
       return;
     }
     setEmergencyBroadcastState(broadcast);
-    localStorage.setItem(STORAGE_KEYS.EMERGENCY, JSON.stringify(broadcast));
+    writeStoredJson(STORAGE_KEYS.EMERGENCY, broadcast);
     const msg = broadcast.enabled
       ? `Emergency Broadcast activated: "${broadcast.title}" (${broadcast.severity})`
       : 'Emergency Broadcast deactivated.';
@@ -1363,7 +1231,7 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
             actorEmail: cleanEmail,
             ipAddress: 'client-session',
             targetResource: '/admin/2fa',
-            details: totpResult.reason || `Failed Authenticator App (TOTP) verification for ${cleanEmail}.`,
+            details: totpResult.reason || `Failed Google Authenticator TOTP verification for ${cleanEmail}.`,
             status: 'blocked',
           });
           void appendFirebaseAdminAuditLog({
@@ -1371,12 +1239,12 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
             severity: 'high',
             actorAdminLevel: adminCheck.adminLevel || undefined,
             targetResource: '/admin/2fa',
-            details: totpResult.reason || `Rejected Authenticator App (TOTP) attempt by ${cleanEmail}.`,
+            details: totpResult.reason || `Rejected Google Authenticator TOTP attempt by ${cleanEmail}.`,
             status: 'blocked',
           }).catch(() => {});
           return {
             success: false,
-            error: totpResult.reason || 'Invalid 6-digit Authenticator code.',
+            error: totpResult.reason || 'Invalid 6-digit Google Authenticator code.',
           };
         }
       } else if (method === 'recovery_key') {
@@ -1472,7 +1340,7 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     };
 
     setAdminSession(sessionObj);
-    localStorage.setItem(STORAGE_KEYS.ADMIN_SESSION, JSON.stringify(sessionObj));
+    writeStoredJson(STORAGE_KEYS.ADMIN_SESSION, sessionObj);
 
     const hydratedAdminUser: UserAccount = {
       id: fbUser.uid,
@@ -1491,7 +1359,7 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
         : 'firebase_email',
     };
     setCurrentUser(hydratedAdminUser);
-    localStorage.setItem(STORAGE_KEYS.AUTH_USER, JSON.stringify(hydratedAdminUser));
+    writeStoredJson(STORAGE_KEYS.AUTH_USER, hydratedAdminUser);
     setActiveRoleState('staff');
 
     logSecurityEvent({
@@ -1529,7 +1397,7 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
       });
     }
     setAdminSession(null);
-    localStorage.removeItem(STORAGE_KEYS.ADMIN_SESSION);
+    removeStoredKey(STORAGE_KEYS.ADMIN_SESSION);
   }, [adminSession, logSecurityEvent]);
 
   // IAM User Management Handlers (Directorate Admin Only)
@@ -1773,140 +1641,91 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
   const [selectedGrade, setSelectedGrade] = useState<string>('All');
 
   // Core Data with non-destructive schoolId migration for legacy cached entries
-  const [students, setStudents] = useState<Student[]>(() => {
-    const saved = localStorage.getItem(STORAGE_KEYS.STUDENTS);
-    if (saved) {
-      try {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed)) {
-          return parsed.map((s) => ({ ...s, schoolId: s.schoolId || 'sch-01' }));
-        }
-      } catch (e) {}
-    }
-    return INITIAL_STUDENTS;
-  });
+  const [students, setStudents] = useState<Student[]>(() =>
+    readStoredJson(STORAGE_KEYS.STUDENTS, INITIAL_STUDENTS, (p) => normalizeArrayWithSchoolId<Student>(p))
+  );
 
-  const [academicRecords, setAcademicRecords] = useState<StudentAcademicRecord[]>(() => {
-    const saved = localStorage.getItem(STORAGE_KEYS.ACADEMICS);
-    if (saved) {
-      try {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed)) {
-          const normalized: StudentAcademicRecord[] = parsed.map((r) => ({
-            ...r,
-            schoolId: r.schoolId || 'sch-01',
-          }));
-          const existingStudentIds = new Set(normalized.map((r) => r.studentId));
-          const missingInitial = INITIAL_ACADEMIC_RECORDS.filter(
-            (rec) => !existingStudentIds.has(rec.studentId)
-          );
-          return [...normalized, ...missingInitial];
-        }
-      } catch (e) {}
-    }
-    return INITIAL_ACADEMIC_RECORDS;
-  });
+  const [academicRecords, setAcademicRecords] = useState<StudentAcademicRecord[]>(() =>
+    readStoredJson(STORAGE_KEYS.ACADEMICS, INITIAL_ACADEMIC_RECORDS, (p) => {
+      const normalized = normalizeArrayWithSchoolId<StudentAcademicRecord>(p);
+      if (!normalized) return null;
+      const existingStudentIds = new Set(normalized.map((r) => r.studentId));
+      const missingInitial = INITIAL_ACADEMIC_RECORDS.filter(
+        (rec) => !existingStudentIds.has(rec.studentId)
+      );
+      return [...normalized, ...missingInitial];
+    })
+  );
 
-  const [attendance, setAttendance] = useState<DailyAttendanceEntry[]>(() => {
-    const saved = localStorage.getItem(STORAGE_KEYS.ATTENDANCE);
-    if (saved) {
-      try {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed)) {
-          return parsed.map((a) => ({ ...a, schoolId: a.schoolId || 'sch-01' }));
-        }
-      } catch (e) {}
-    }
-    return generateInitialAttendance();
-  });
+  const [attendance, setAttendance] = useState<DailyAttendanceEntry[]>(() =>
+    readStoredJson(STORAGE_KEYS.ATTENDANCE, generateInitialAttendance(), (p) =>
+      normalizeArrayWithSchoolId<DailyAttendanceEntry>(p)
+    )
+  );
 
-  const [invoices, setInvoices] = useState<FeeInvoice[]>(() => {
-    const saved = localStorage.getItem(STORAGE_KEYS.INVOICES);
-    if (saved) {
-      try {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed)) {
-          return parsed.map((inv) => ({ ...inv, schoolId: inv.schoolId || 'sch-01' }));
-        }
-      } catch (e) {}
-    }
-    return INITIAL_FEE_INVOICES;
-  });
+  const [invoices, setInvoices] = useState<FeeInvoice[]>(() =>
+    readStoredJson(STORAGE_KEYS.INVOICES, INITIAL_FEE_INVOICES, (p) =>
+      normalizeArrayWithSchoolId<FeeInvoice>(p)
+    )
+  );
 
-  const [threads, setThreads] = useState<MessageThread[]>(() => {
-    const saved = localStorage.getItem(STORAGE_KEYS.THREADS);
-    if (saved) {
-      try {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed)) {
-          return parsed.map((t) => ({ ...t, schoolId: t.schoolId || 'sch-01' }));
-        }
-      } catch (e) {}
-    }
-    return INITIAL_MESSAGE_THREADS;
-  });
+  const [threads, setThreads] = useState<MessageThread[]>(() =>
+    readStoredJson(STORAGE_KEYS.THREADS, INITIAL_MESSAGE_THREADS, (p) =>
+      normalizeArrayWithSchoolId<MessageThread>(p)
+    )
+  );
 
-  const [messages, setMessages] = useState<DirectMessage[]>(() => {
-    const saved = localStorage.getItem(STORAGE_KEYS.MESSAGES);
-    if (saved) {
-      try {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed)) {
-          return parsed.map((m) => ({ ...m, schoolId: m.schoolId || 'sch-01' }));
-        }
-      } catch (e) {}
-    }
-    return INITIAL_DIRECT_MESSAGES;
-  });
+  const [messages, setMessages] = useState<DirectMessage[]>(() =>
+    readStoredJson(STORAGE_KEYS.MESSAGES, INITIAL_DIRECT_MESSAGES, (p) =>
+      normalizeArrayWithSchoolId<DirectMessage>(p)
+    )
+  );
 
-  const [announcements, setAnnouncements] = useState<SchoolAnnouncement[]>(() => {
-    const saved = localStorage.getItem(STORAGE_KEYS.ANNOUNCEMENTS);
-    if (saved) {
-      try {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed)) {
-          return parsed.map((a) => ({ ...a, schoolId: a.schoolId || 'sch-01' }));
-        }
-      } catch (e) {}
-    }
-    return INITIAL_ANNOUNCEMENTS;
-  });
+  const [announcements, setAnnouncements] = useState<SchoolAnnouncement[]>(() =>
+    readStoredJson(STORAGE_KEYS.ANNOUNCEMENTS, INITIAL_ANNOUNCEMENTS, (p) =>
+      normalizeArrayWithSchoolId<SchoolAnnouncement>(p)
+    )
+  );
 
-  // Sync with LocalStorage
+  // Sync with LocalStorage safely (no throw on quota exceeded)
   useEffect(() => {
-    localStorage.setItem(STORAGE_KEYS.ROLE, activeRole);
+    try {
+      localStorage.setItem(STORAGE_KEYS.ROLE, activeRole);
+    } catch {}
   }, [activeRole]);
 
   useEffect(() => {
-    localStorage.setItem(STORAGE_KEYS.PARENT_STUDENT, selectedParentStudentId);
+    try {
+      localStorage.setItem(STORAGE_KEYS.PARENT_STUDENT, selectedParentStudentId);
+    } catch {}
   }, [selectedParentStudentId]);
 
   useEffect(() => {
-    localStorage.setItem(STORAGE_KEYS.STUDENTS, JSON.stringify(students));
+    writeStoredJson(STORAGE_KEYS.STUDENTS, students);
   }, [students]);
 
   useEffect(() => {
-    localStorage.setItem(STORAGE_KEYS.ACADEMICS, JSON.stringify(academicRecords));
+    writeStoredJson(STORAGE_KEYS.ACADEMICS, academicRecords);
   }, [academicRecords]);
 
   useEffect(() => {
-    localStorage.setItem(STORAGE_KEYS.ATTENDANCE, JSON.stringify(attendance));
+    writeStoredJson(STORAGE_KEYS.ATTENDANCE, attendance);
   }, [attendance]);
 
   useEffect(() => {
-    localStorage.setItem(STORAGE_KEYS.INVOICES, JSON.stringify(invoices));
+    writeStoredJson(STORAGE_KEYS.INVOICES, invoices);
   }, [invoices]);
 
   useEffect(() => {
-    localStorage.setItem(STORAGE_KEYS.THREADS, JSON.stringify(threads));
+    writeStoredJson(STORAGE_KEYS.THREADS, threads);
   }, [threads]);
 
   useEffect(() => {
-    localStorage.setItem(STORAGE_KEYS.MESSAGES, JSON.stringify(messages));
+    writeStoredJson(STORAGE_KEYS.MESSAGES, messages);
   }, [messages]);
 
   useEffect(() => {
-    localStorage.setItem(STORAGE_KEYS.ANNOUNCEMENTS, JSON.stringify(announcements));
+    writeStoredJson(STORAGE_KEYS.ANNOUNCEMENTS, announcements);
   }, [announcements]);
 
   const hasCompletedInitialPullRef = useRef(false);
@@ -1971,7 +1790,7 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
       }
       if (d.school) {
         setCurrentSchoolState(d.school);
-        localStorage.setItem(STORAGE_KEYS.SCHOOL, JSON.stringify(d.school));
+        writeStoredJson(STORAGE_KEYS.SCHOOL, d.school);
         hydratedAny = true;
       }
       if (Array.isArray(d.students) && d.students.length > 0) {
@@ -2117,6 +1936,11 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     return Array.from(baseIds);
   }, [currentUser, isDirectorateAdmin, registeredSchools, currentSchool]);
 
+  const authorizedSchoolSet = useMemo(
+    () => new Set<string>(authorizedSchoolIds),
+    [authorizedSchoolIds]
+  );
+
   // Active Staff Division (Teacher is least-privilege default for staff; Admin preview allowed only for Directorate Admin)
   const activeDivision: StaffDivision | null = useMemo(() => {
     if (!currentUser || activeRole !== 'staff') return null;
@@ -2128,6 +1952,17 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     }
     return 'teacher';
   }, [activeRole, currentUser, isDirectorateAdmin]);
+
+  // Pre-index parent-student mappings by studentId so parent scoping runs in O(S + M) instead of O(S * M)
+  const parentMappingsByStudentId = useMemo(() => {
+    const map = new Map<string, ParentStudentMapping[]>();
+    for (const m of parentStudentMappings) {
+      const list = map.get(m.studentId);
+      if (list) list.push(m);
+      else map.set(m.studentId, [m]);
+    }
+    return map;
+  }, [parentStudentMappings]);
 
   // Accessible students strictly scoped by role, division, school affiliation, class assignment & parent links
   const accessibleStudents = useMemo<Student[]>(() => {
@@ -2162,43 +1997,36 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
 
       return students.filter((s) => {
         const sSchool = s.schoolId || 'sch-01';
-        if (!authorizedSchoolIds.includes(sSchool)) return false;
+        if (!authorizedSchoolSet.has(sSchool)) return false;
 
-        // If an explicit parent-student mapping exists for this student & guardian, enforce its status
-        const matchingMappings = parentStudentMappings.filter(
-          (m) =>
-            m.studentId === s.id &&
+        const studentMappings = parentMappingsByStudentId.get(s.id) || [];
+        let hasActiveMapping = false;
+        for (const m of studentMappings) {
+          if (
             m.guardianEmail.toLowerCase() === cleanEmail &&
             (m.schoolId || 'sch-01') === sSchool
-        );
-        if (matchingMappings.some((m) => m.portalAccessStatus === 'suspended')) {
-          return false;
+          ) {
+            if (m.portalAccessStatus === 'suspended') return false;
+            if (m.portalAccessStatus === 'active') hasActiveMapping = true;
+          }
         }
-        if (matchingMappings.some((m) => m.portalAccessStatus === 'active')) {
-          return true;
-        }
-        if (linkedSet.has(s.id)) {
-          return true;
-        }
-        if (cleanEmail && s.guardian?.email?.toLowerCase() === cleanEmail) {
-          return true;
-        }
-        return false;
+        if (hasActiveMapping || linkedSet.has(s.id)) return true;
+        return Boolean(cleanEmail && s.guardian?.email?.toLowerCase() === cleanEmail);
       });
     }
 
     if (activeDivision === 'teacher') {
-      const targetClass = (currentUser.assignedClass || assignedClass || '').trim();
+      const targetClass = (currentUser.assignedClass || assignedClass || '').trim().toLowerCase();
       if (!targetClass) return [];
       return students.filter(
         (s) =>
-          authorizedSchoolIds.includes(s.schoolId || 'sch-01') &&
-          `${s.grade}-${s.section}`.toLowerCase() === targetClass.toLowerCase()
+          authorizedSchoolSet.has(s.schoolId || 'sch-01') &&
+          `${s.grade}-${s.section}`.toLowerCase() === targetClass
       );
     }
 
     if (activeDivision === 'principal' || activeDivision === 'finance') {
-      return students.filter((s) => authorizedSchoolIds.includes(s.schoolId || 'sch-01'));
+      return students.filter((s) => authorizedSchoolSet.has(s.schoolId || 'sch-01'));
     }
 
     return [];
@@ -2209,8 +2037,8 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     activeRole,
     activeDivision,
     assignedClass,
-    authorizedSchoolIds,
-    parentStudentMappings,
+    authorizedSchoolSet,
+    parentMappingsByStudentId,
     selectedParentStudentId,
     currentSchool,
   ]);
@@ -2220,13 +2048,18 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     [accessibleStudents]
   );
 
+  const accessibleStudentById = useMemo(
+    () => new Map<string, Student>(accessibleStudents.map((s) => [s.id, s])),
+    [accessibleStudents]
+  );
+
   const accessibleAcademicRecords = useMemo<StudentAcademicRecord[]>(() => {
     if (!currentUser || accessibleStudents.length === 0) return [];
     const storedByStudentId = new Map<string, StudentAcademicRecord>();
     academicRecords.forEach((r) => {
       if (
         accessibleStudentIds.has(r.studentId) &&
-        (isDirectorateAdmin || authorizedSchoolIds.includes(r.schoolId || 'sch-01'))
+        (isDirectorateAdmin || authorizedSchoolSet.has(r.schoolId || 'sch-01'))
       ) {
         storedByStudentId.set(r.studentId, r);
       }
@@ -2234,16 +2067,16 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     return accessibleStudents.map(
       (student) => storedByStudentId.get(student.id) || buildBaselineAcademicRecord(student)
     );
-  }, [academicRecords, accessibleStudents, accessibleStudentIds, currentUser, isDirectorateAdmin, authorizedSchoolIds]);
+  }, [academicRecords, accessibleStudents, accessibleStudentIds, currentUser, isDirectorateAdmin, authorizedSchoolSet]);
 
   const accessibleAttendance = useMemo<DailyAttendanceEntry[]>(() => {
     if (!currentUser || accessibleStudents.length === 0) return [];
     return attendance.filter(
       (a) =>
         accessibleStudentIds.has(a.studentId) &&
-        (isDirectorateAdmin || authorizedSchoolIds.includes(a.schoolId || 'sch-01'))
+        (isDirectorateAdmin || authorizedSchoolSet.has(a.schoolId || 'sch-01'))
     );
-  }, [attendance, accessibleStudents.length, accessibleStudentIds, currentUser, isDirectorateAdmin, authorizedSchoolIds]);
+  }, [attendance, accessibleStudents.length, accessibleStudentIds, currentUser, isDirectorateAdmin, authorizedSchoolSet]);
 
   // Teachers are strictly blocked from ALL financial information (fee_invoices)
   const accessibleInvoices = useMemo<FeeInvoice[]>(() => {
@@ -2254,9 +2087,9 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     return invoices.filter(
       (inv) =>
         accessibleStudentIds.has(inv.studentId) &&
-        (isDirectorateAdmin || authorizedSchoolIds.includes(inv.schoolId || 'sch-01'))
+        (isDirectorateAdmin || authorizedSchoolSet.has(inv.schoolId || 'sch-01'))
     );
-  }, [invoices, currentUser, activeRole, activeDivision, isDirectorateAdmin, accessibleStudentIds, authorizedSchoolIds]);
+  }, [invoices, currentUser, activeRole, activeDivision, isDirectorateAdmin, accessibleStudentIds, authorizedSchoolSet]);
 
   const accessibleThreads = useMemo<MessageThread[]>(() => {
     if (!currentUser) return [];
@@ -2265,9 +2098,9 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
       (t) =>
         accessibleStudentIds.has(t.studentId) &&
         (!hideFees || t.category !== 'fees') &&
-        (isDirectorateAdmin || authorizedSchoolIds.includes(t.schoolId || 'sch-01'))
+        (isDirectorateAdmin || authorizedSchoolSet.has(t.schoolId || 'sch-01'))
     );
-  }, [threads, currentUser, activeRole, activeDivision, isDirectorateAdmin, accessibleStudentIds, authorizedSchoolIds]);
+  }, [threads, currentUser, activeRole, activeDivision, isDirectorateAdmin, accessibleStudentIds, authorizedSchoolSet]);
 
   const accessibleThreadIds = useMemo(
     () => new Set(accessibleThreads.map((t) => t.id)),
@@ -2282,7 +2115,7 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
         accessibleStudentIds.has(m.studentId) &&
         accessibleThreadIds.has(m.threadId) &&
         (!hideFees || m.category !== 'fees') &&
-        (isDirectorateAdmin || authorizedSchoolIds.includes(m.schoolId || 'sch-01'))
+        (isDirectorateAdmin || authorizedSchoolSet.has(m.schoolId || 'sch-01'))
     );
   }, [
     messages,
@@ -2292,7 +2125,7 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     isDirectorateAdmin,
     accessibleStudentIds,
     accessibleThreadIds,
-    authorizedSchoolIds,
+    authorizedSchoolSet,
   ]);
 
   const accessibleAnnouncements = useMemo<SchoolAnnouncement[]>(() => {
@@ -2303,7 +2136,7 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
       const aSchool = a.schoolId || 'sch-01';
       if (isDirectorateAdmin) {
         if (aSchool !== currentSchool.id) return false;
-      } else if (!authorizedSchoolIds.includes(aSchool)) {
+      } else if (!authorizedSchoolSet.has(aSchool)) {
         return false;
       }
       if (hideFinance && a.tag.toLowerCase() === 'finance') {
@@ -2324,7 +2157,7 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     isDirectorateAdmin,
     accessibleStudents,
     currentSchool,
-    authorizedSchoolIds,
+    authorizedSchoolSet,
   ]);
 
   const accessibleParentStudentMappings = useMemo<ParentStudentMapping[]>(() => {
@@ -2335,16 +2168,16 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
       return parentStudentMappings.filter(
         (m) =>
           m.guardianEmail.toLowerCase() === cleanEmail &&
-          authorizedSchoolIds.includes(m.schoolId || 'sch-01')
+          authorizedSchoolSet.has(m.schoolId || 'sch-01')
       );
     }
     if (activeDivision === 'principal' || activeDivision === 'finance') {
-      return parentStudentMappings.filter((m) => authorizedSchoolIds.includes(m.schoolId || 'sch-01'));
+      return parentStudentMappings.filter((m) => authorizedSchoolSet.has(m.schoolId || 'sch-01'));
     }
     if (activeDivision === 'teacher') {
       return parentStudentMappings.filter(
         (m) =>
-          authorizedSchoolIds.includes(m.schoolId || 'sch-01') &&
+          authorizedSchoolSet.has(m.schoolId || 'sch-01') &&
           accessibleStudentIds.has(m.studentId)
       );
     }
@@ -2355,7 +2188,7 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     parentStudentMappings,
     activeRole,
     activeDivision,
-    authorizedSchoolIds,
+    authorizedSchoolSet,
     accessibleStudentIds,
   ]);
 
@@ -2393,45 +2226,101 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     setSelectedParentStudentIdState(id);
   };
 
-  // Helper: Attendance rate for a single authorized student
-  const getStudentAttendanceRate = (studentId: string): number => {
-    if (!accessibleStudentIds.has(studentId)) return 0;
-    const studentRecords = accessibleAttendance.filter((a) => a.studentId === studentId);
-    if (studentRecords.length === 0) return 100;
-    const presentOrLate = studentRecords.filter((a) => a.status === 'present' || a.status === 'late' || a.status === 'excused').length;
-    return Math.round((presentOrLate / studentRecords.length) * 100);
-  };
+  // Pre-indexed O(1) lookups for per-student attendance rate & academic record
+  const attendanceRateByStudentId = useMemo(() => {
+    const totals = new Map<string, { total: number; attended: number }>();
+    for (const a of accessibleAttendance) {
+      let bucket = totals.get(a.studentId);
+      if (!bucket) {
+        bucket = { total: 0, attended: 0 };
+        totals.set(a.studentId, bucket);
+      }
+      bucket.total++;
+      if (a.status === 'present' || a.status === 'late' || a.status === 'excused') {
+        bucket.attended++;
+      }
+    }
+    const rates = new Map<string, number>();
+    totals.forEach((b, sid) => {
+      rates.set(sid, b.total > 0 ? Math.round((b.attended / b.total) * 100) : 100);
+    });
+    return rates;
+  }, [accessibleAttendance]);
 
-  // Helper: Academic record for a single authorized student
-  const getStudentAcademicRecord = (studentId: string): StudentAcademicRecord | undefined => {
-    if (!accessibleStudentIds.has(studentId)) return undefined;
-    return accessibleAcademicRecords.find((r) => r.studentId === studentId);
-  };
+  const academicRecordByStudentId = useMemo(() => {
+    const map = new Map<string, StudentAcademicRecord>();
+    for (const r of accessibleAcademicRecords) {
+      map.set(r.studentId, r);
+    }
+    return map;
+  }, [accessibleAcademicRecords]);
 
-  // Scoped Statistics calculation (Teachers strictly see 0 for all financial KPIs)
+  // O(1) attendance rate lookup for a single authorized student
+  const getStudentAttendanceRate = useCallback(
+    (studentId: string): number => {
+      if (!accessibleStudentIds.has(studentId)) return 0;
+      return attendanceRateByStudentId.get(studentId) ?? 100;
+    },
+    [accessibleStudentIds, attendanceRateByStudentId]
+  );
+
+  // O(1) academic record lookup for a single authorized student
+  const getStudentAcademicRecord = useCallback(
+    (studentId: string): StudentAcademicRecord | undefined => {
+      if (!accessibleStudentIds.has(studentId)) return undefined;
+      return academicRecordByStudentId.get(studentId);
+    },
+    [accessibleStudentIds, academicRecordByStudentId]
+  );
+
+  // Single-pass scoped statistics calculation (Teachers strictly see 0 for all financial KPIs)
   const stats = useMemo(() => {
     const totalStudents = accessibleStudents.length;
 
-    const todayEntries = accessibleAttendance.filter((a) => a.date === selectedDate);
-    const presentCount = todayEntries.filter((a) => a.status === 'present').length;
-    const lateCount = todayEntries.filter((a) => a.status === 'late').length;
-    const excusedCount = todayEntries.filter((a) => a.status === 'excused').length;
-    const absentCount = todayEntries.filter((a) => a.status === 'absent').length;
-
-    const attendedToday = presentCount + lateCount + excusedCount;
-    const todayAttendanceRate = todayEntries.length > 0 ? Math.round((attendedToday / todayEntries.length) * 100) : 0;
+    let todayTotal = 0;
+    let presentCount = 0;
+    let lateCount = 0;
+    let excusedCount = 0;
+    let absentCount = 0;
+    for (const a of accessibleAttendance) {
+      if (a.date !== selectedDate) continue;
+      todayTotal++;
+      if (a.status === 'present') presentCount++;
+      else if (a.status === 'late') lateCount++;
+      else if (a.status === 'excused') excusedCount++;
+      else if (a.status === 'absent') absentCount++;
+    }
+    const todayAttendanceRate =
+      todayTotal > 0 ? Math.round(((presentCount + lateCount + excusedCount) / todayTotal) * 100) : 0;
 
     const hideFees = activeRole === 'staff' && activeDivision === 'teacher' && !isDirectorateAdmin;
-    const totalFeesBilled = hideFees ? 0 : accessibleInvoices.reduce((sum, inv) => sum + inv.totalAmount, 0);
-    const totalFeesCollected = hideFees ? 0 : accessibleInvoices.reduce((sum, inv) => sum + inv.paidAmount, 0);
-    const totalFeesOutstanding = hideFees ? 0 : accessibleInvoices.reduce((sum, inv) => sum + inv.balance, 0);
-    const collectionRate = !hideFees && totalFeesBilled > 0 ? Math.round((totalFeesCollected / totalFeesBilled) * 100) : 0;
+    let totalFeesBilled = 0;
+    let totalFeesCollected = 0;
+    let totalFeesOutstanding = 0;
+    if (!hideFees) {
+      for (const inv of accessibleInvoices) {
+        totalFeesBilled += inv.totalAmount;
+        totalFeesCollected += inv.paidAmount;
+        totalFeesOutstanding += inv.balance;
+      }
+    }
+    const collectionRate =
+      !hideFees && totalFeesBilled > 0 ? Math.round((totalFeesCollected / totalFeesBilled) * 100) : 0;
 
-    const validGpas = accessibleAcademicRecords.map((r) => r.overallGpa).filter((gpa) => gpa > 0);
-    const schoolAverageGpa =
-      validGpas.length > 0 ? Number((validGpas.reduce((a, b) => a + b, 0) / validGpas.length).toFixed(2)) : 0;
+    let gpaSum = 0;
+    let gpaCount = 0;
+    for (const r of accessibleAcademicRecords) {
+      if (r.overallGpa > 0) {
+        gpaSum += r.overallGpa;
+        gpaCount++;
+      }
+    }
+    const schoolAverageGpa = gpaCount > 0 ? Number((gpaSum / gpaCount).toFixed(2)) : 0;
 
-    const unreadStaffMessages = accessibleThreads.reduce((acc, t) => acc + t.unreadCountForStaff, 0);
+    let unreadStaffMessages = 0;
+    for (const t of accessibleThreads) {
+      unreadStaffMessages += t.unreadCountForStaff;
+    }
 
     return {
       totalStudents,
@@ -2474,7 +2363,7 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     if (currentUser) {
       const updated: UserAccount = { ...currentUser, staffDivision: division || undefined };
       setCurrentUser(updated);
-      localStorage.setItem(STORAGE_KEYS.AUTH_USER, JSON.stringify(updated));
+      writeStoredJson(STORAGE_KEYS.AUTH_USER, updated);
     }
   };
 
@@ -2701,7 +2590,7 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     const canMark =
       isDirectorateAdmin ||
       (activeRole === 'staff' && activeDivision === 'teacher');
-    const targetStudent = accessibleStudents.find((s) => s.id === studentId);
+    const targetStudent = accessibleStudentById.get(studentId);
     if (!canMark || !targetStudent) {
       logSecurityEvent({
         eventType: 'AUTH_FAILURE_403',
@@ -2770,7 +2659,7 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     const canMark =
       isDirectorateAdmin ||
       (activeRole === 'staff' && activeDivision === 'teacher');
-    const targetStudent = accessibleStudents.find((s) => s.id === studentId);
+    const targetStudent = accessibleStudentById.get(studentId);
     if (!canMark || !targetStudent) {
       logSecurityEvent({
         eventType: 'AUTH_FAILURE_403',
@@ -2832,14 +2721,23 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     const allowedIds = studentIds.filter((id) => accessibleStudentIds.has(id));
     if (allowedIds.length === 0) return;
 
+    const studentsById = new Map<string, Student>(accessibleStudents.map((s) => [s.id, s]));
+
     setAttendance((prev) => {
       const updated = [...prev];
-      allowedIds.forEach((studentId) => {
-        const stu = accessibleStudents.find((s) => s.id === studentId);
-        const existingIndex = updated.findIndex((entry) => entry.studentId === studentId && entry.date === date);
-        const timeIn = status === 'present' ? '07:55 AM' : status === 'late' ? '08:20 AM' : undefined;
+      const indexByKey = new Map<string, number>();
+      updated.forEach((entry, idx) => {
+        if (entry.date === date) {
+          indexByKey.set(`${entry.studentId}|${date}`, idx);
+        }
+      });
+      const timeIn = status === 'present' ? '07:55 AM' : status === 'late' ? '08:20 AM' : undefined;
 
-        if (existingIndex >= 0) {
+      allowedIds.forEach((studentId) => {
+        const stu = studentsById.get(studentId);
+        const existingIndex = indexByKey.get(`${studentId}|${date}`);
+
+        if (existingIndex !== undefined) {
           updated[existingIndex] = {
             ...updated[existingIndex],
             schoolId: updated[existingIndex].schoolId || stu?.schoolId || 'sch-01',
@@ -2847,6 +2745,7 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
             timeIn,
           };
         } else {
+          indexByKey.set(`${studentId}|${date}`, updated.length);
           updated.push({
             id: `att-${studentId}-${date}`,
             schoolId: stu?.schoolId || 'sch-01',
@@ -2888,7 +2787,7 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
       const sourceRecords = hasExisting
         ? prev
         : (() => {
-            const stu = accessibleStudents.find((s) => s.id === studentId);
+            const stu = accessibleStudentById.get(studentId);
             return stu ? [...prev, buildBaselineAcademicRecord(stu)] : prev;
           })();
       return sourceRecords.map((record) => {
@@ -2910,35 +2809,7 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
               mergedScores.finalExam +
               mergedScores.assignment
           );
-
-          let letterGrade: 'A+' | 'A' | 'B+' | 'B' | 'C+' | 'C' | 'D' | 'F' = 'C';
-          let gpaPoint = 2.0;
-
-          if (totalScore >= 93) {
-            letterGrade = 'A+';
-            gpaPoint = 4.0;
-          } else if (totalScore >= 87) {
-            letterGrade = 'A';
-            gpaPoint = 3.8;
-          } else if (totalScore >= 82) {
-            letterGrade = 'B+';
-            gpaPoint = 3.4;
-          } else if (totalScore >= 77) {
-            letterGrade = 'B';
-            gpaPoint = 3.0;
-          } else if (totalScore >= 72) {
-            letterGrade = 'C+';
-            gpaPoint = 2.7;
-          } else if (totalScore >= 65) {
-            letterGrade = 'C';
-            gpaPoint = 2.3;
-          } else if (totalScore >= 55) {
-            letterGrade = 'D';
-            gpaPoint = 1.7;
-          } else {
-            letterGrade = 'F';
-            gpaPoint = 0.0;
-          }
+          const { letterGrade, gpaPoint } = computeLetterGradeAndGpa(totalScore);
 
           return {
             ...sub,
@@ -3589,8 +3460,8 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
   const logout = useCallback(() => {
     setCurrentUser(null);
     setAdminSession(null);
-    localStorage.removeItem(STORAGE_KEYS.AUTH_USER);
-    localStorage.removeItem(STORAGE_KEYS.ADMIN_SESSION);
+    removeStoredKey(STORAGE_KEYS.AUTH_USER);
+    removeStoredKey(STORAGE_KEYS.ADMIN_SESSION);
     void signOutFirebase().catch((err) => {
       console.warn('Firebase sign-out warning:', err);
     });
@@ -3601,7 +3472,7 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     setCurrentUser((prev) => {
       if (!prev) return prev;
       const updated = { ...prev, emailVerified: verified };
-      localStorage.setItem(STORAGE_KEYS.AUTH_USER, JSON.stringify(updated));
+      writeStoredJson(STORAGE_KEYS.AUTH_USER, updated);
       return updated;
     });
     return verified;
@@ -3705,7 +3576,7 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
           [cleanEmail]: record,
           [targetUser.id]: record,
         };
-        localStorage.setItem(STORAGE_KEYS.LEGAL_CONSENTS, JSON.stringify(next));
+        writeStoredJson(STORAGE_KEYS.LEGAL_CONSENTS, next);
         return next;
       });
 
@@ -3740,7 +3611,7 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
           ({ isActiveAdmin, adminLevel, departmentScope, reason }) => {
             if (!isActiveAdmin) {
               const priorSession = adminSessionRef.current;
-              localStorage.removeItem(STORAGE_KEYS.ADMIN_SESSION);
+              removeStoredKey(STORAGE_KEYS.ADMIN_SESSION);
               setAdminSession(null);
               setCurrentUser((prev) => {
                 if (prev && (prev.isAdmin || prev.role === 'admin' || prev.staffDivision === 'admin')) {
@@ -3750,7 +3621,7 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
                     role: prev.role === 'parent' ? 'parent' : 'staff',
                     staffDivision: prev.staffDivision === 'admin' ? 'teacher' : prev.staffDivision,
                   };
-                  localStorage.setItem(STORAGE_KEYS.AUTH_USER, JSON.stringify(downgraded));
+                  writeStoredJson(STORAGE_KEYS.AUTH_USER, downgraded);
                   return downgraded;
                 }
                 return prev;
@@ -3792,7 +3663,7 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
                   departmentScope: resolvedScope,
                   clearanceLevel: clearanceLabel,
                 };
-                localStorage.setItem(STORAGE_KEYS.ADMIN_SESSION, JSON.stringify(synced));
+                writeStoredJson(STORAGE_KEYS.ADMIN_SESSION, synced);
                 return synced;
               });
             }
@@ -3810,7 +3681,7 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
             // Clear stale adminSession if signed-in Firebase user is not an admin or switched UID
             setAdminSession((prevSession) => {
               if (!account.isAdmin || (prevSession?.adminUid && prevSession.adminUid !== fbUser.uid)) {
-                localStorage.removeItem(STORAGE_KEYS.ADMIN_SESSION);
+                removeStoredKey(STORAGE_KEYS.ADMIN_SESSION);
                 return null;
               }
               return prevSession;
@@ -3836,7 +3707,7 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
                     ...(key ? { [key]: fbConsent } : {}),
                     [fbUser.uid]: fbConsent,
                   };
-                  localStorage.setItem(STORAGE_KEYS.LEGAL_CONSENTS, JSON.stringify(next));
+                  writeStoredJson(STORAGE_KEYS.LEGAL_CONSENTS, next);
                   return next;
                 });
               }
@@ -3849,10 +3720,10 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
           });
       } else {
         setAdminSession(null);
-        localStorage.removeItem(STORAGE_KEYS.ADMIN_SESSION);
+        removeStoredKey(STORAGE_KEYS.ADMIN_SESSION);
         setCurrentUser((prev) => {
           if (prev && (prev.authProvider === 'firebase_email' || prev.authProvider === 'firebase_google')) {
-            localStorage.removeItem(STORAGE_KEYS.AUTH_USER);
+            removeStoredKey(STORAGE_KEYS.AUTH_USER);
             return null;
           }
           return prev;
@@ -4040,6 +3911,8 @@ export const SchoolProvider: React.FC<{ children: ReactNode }> = ({ children }) 
       selectedDate,
       selectedGrade,
       stats,
+      getStudentAttendanceRate,
+      getStudentAcademicRecord,
       pullFromCloudflare,
     ]
   );

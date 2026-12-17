@@ -86,16 +86,34 @@ export const MessagingView: React.FC = () => {
     }
   }, [isTeacherOnly, categoryFilter, selectedCategory]);
 
+  const threadById = useMemo(
+    () => new Map(threads.map((t) => [t.id, t])),
+    [threads]
+  );
+  const studentById = useMemo(
+    () => new Map(students.map((s) => [s.id, s])),
+    [students]
+  );
+  const invoiceByStudentId = useMemo(
+    () => (isTeacherOnly ? new Map() : new Map(invoices.map((i) => [i.studentId, i]))),
+    [invoices, isTeacherOnly]
+  );
+  const academicByStudentId = useMemo(
+    () => new Map(academicRecords.map((r) => [r.studentId, r])),
+    [academicRecords]
+  );
+
   // Active Thread & Student
-  const activeThread = threads.find((t) => t.id === selectedThreadId) || threads[0];
-  const activeStudent = activeThread ? students.find((s) => s.id === activeThread.studentId) : undefined;
+  const activeThread = threadById.get(selectedThreadId) || threads[0];
+  const activeStudent = activeThread ? studentById.get(activeThread.studentId) : undefined;
   const activeStudentInvoice =
-    !isTeacherOnly && activeStudent ? invoices.find((i) => i.studentId === activeStudent.id) : undefined;
-  const activeStudentAcademic = activeStudent ? academicRecords.find((r) => r.studentId === activeStudent.id) : undefined;
+    !isTeacherOnly && activeStudent ? invoiceByStudentId.get(activeStudent.id) : undefined;
+  const activeStudentAcademic = activeStudent ? academicByStudentId.get(activeStudent.id) : undefined;
 
   // Active Thread Messages
   const threadMessages = useMemo(() => {
-    return messages.filter((m) => m.threadId === activeThread?.id);
+    if (!activeThread) return [];
+    return messages.filter((m) => m.threadId === activeThread.id);
   }, [messages, activeThread]);
 
   // Mark thread read when opened
@@ -112,13 +130,16 @@ export const MessagingView: React.FC = () => {
 
   // Filtered threads list
   const filteredThreads = useMemo(() => {
+    const query = searchQuery.trim().toLowerCase();
     return threads.filter((t) => {
       const matchesCategory = categoryFilter === 'all' || t.category === categoryFilter;
-      const matchesSearch =
-        t.parentName.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        t.studentName.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        t.lastMessage.toLowerCase().includes(searchQuery.toLowerCase());
-      return matchesCategory && matchesSearch;
+      if (!matchesCategory) return false;
+      if (!query) return true;
+      return (
+        t.parentName.toLowerCase().includes(query) ||
+        t.studentName.toLowerCase().includes(query) ||
+        t.lastMessage.toLowerCase().includes(query)
+      );
     });
   }, [threads, categoryFilter, searchQuery]);
 
@@ -276,7 +297,7 @@ export const MessagingView: React.FC = () => {
             <div className="flex-1 overflow-y-auto divide-y divide-slate-100">
               {filteredThreads.map((thread) => {
                 const isSelected = thread.id === activeThread?.id;
-                const student = students.find((s) => s.id === thread.studentId);
+                const student = studentById.get(thread.studentId);
                 const hasUnread =
                   activeRole === 'staff'
                     ? thread.unreadCountForStaff > 0

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useMemo, lazy, Suspense } from 'react';
 import { useSchool } from '../context/SchoolContext';
 import {
   Award,
@@ -25,7 +25,10 @@ import {
   generateAndDownloadSingleReceiptPDF,
 } from '../utils/pdfExport';
 import { FeePaymentRecord } from '../types';
-import { FeeStatementModal } from './FeeStatementModal';
+
+const FeeStatementModal = lazy(() =>
+  import('./FeeStatementModal').then((m) => ({ default: m.FeeStatementModal }))
+);
 
 interface ParentPortalViewProps {
   onOpenReportCard: (studentId: string) => void;
@@ -72,19 +75,41 @@ export const ParentPortalView: React.FC<ParentPortalViewProps> = ({
     }
   }, [students, activeChildId]);
 
-  const child = students.find((s) => s.id === activeChildId) || students[0];
-  const academic = child
-    ? academicRecords.find((r) => r.studentId === child.id) || getStudentAcademicRecord(child.id)
-    : undefined;
-  const childAttendance = child ? attendance.filter((a) => a.studentId === child.id) : [];
-  const childInvoices = child ? invoices.filter((i) => i.studentId === child.id) : [];
+  const child = useMemo(
+    () => students.find((s) => s.id === activeChildId) || students[0],
+    [students, activeChildId]
+  );
+  const academic = useMemo(
+    () =>
+      child
+        ? academicRecords.find((r) => r.studentId === child.id) || getStudentAcademicRecord(child.id)
+        : undefined,
+    [child, academicRecords, getStudentAcademicRecord]
+  );
+  const childAttendance = useMemo(
+    () => (child ? attendance.filter((a) => a.studentId === child.id) : []),
+    [child, attendance]
+  );
+  const childInvoices = useMemo(
+    () => (child ? invoices.filter((i) => i.studentId === child.id) : []),
+    [child, invoices]
+  );
   const invoice = childInvoices[0];
-  const thread = child ? threads.find((t) => t.studentId === child.id) : undefined;
-  const threadMessages = thread ? messages.filter((m) => m.threadId === thread.id) : [];
+  const thread = useMemo(
+    () => (child ? threads.find((t) => t.studentId === child.id) : undefined),
+    [child, threads]
+  );
+  const threadMessages = useMemo(
+    () => (thread ? messages.filter((m) => m.threadId === thread.id) : []),
+    [thread, messages]
+  );
   const attendanceRate = child ? getStudentAttendanceRate(child.id) : 0;
 
   // Today's attendance
-  const todayEntry = childAttendance.find((a) => a.date === '2026-09-10');
+  const todayEntry = useMemo(
+    () => childAttendance.find((a) => a.date === '2026-09-10'),
+    [childAttendance]
+  );
 
   const handleSendParentMessage = (e: React.FormEvent) => {
     e.preventDefault();
@@ -915,14 +940,16 @@ export const ParentPortalView: React.FC<ParentPortalViewProps> = ({
 
       {/* Local Fee Statement Modal if opened */}
       {selectedStatementStudentId && (
-        <FeeStatementModal
-          studentId={selectedStatementStudentId}
-          onClose={() => setSelectedStatementStudentId(null)}
-          onOpenPayment={(invId) => {
-            setSelectedStatementStudentId(null);
-            onOpenPaymentModal(invId);
-          }}
-        />
+        <Suspense fallback={null}>
+          <FeeStatementModal
+            studentId={selectedStatementStudentId}
+            onClose={() => setSelectedStatementStudentId(null)}
+            onOpenPayment={(invId) => {
+              setSelectedStatementStudentId(null);
+              onOpenPaymentModal(invId);
+            }}
+          />
+        </Suspense>
       )}
     </div>
   );

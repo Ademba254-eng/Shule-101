@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useMemo } from 'react';
 import { useSchool } from '../context/SchoolContext';
 import {
   Users,
@@ -56,25 +56,38 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const isPrincipal = activeDivision === 'principal';
   const [toastNotice, setToastNotice] = useState<string | null>(null);
 
+  const studentById = useMemo(
+    () => new Map(accessibleStudents.map((s) => [s.id, s])),
+    [accessibleStudents]
+  );
+
   // Find today's absences or tardiness strictly within accessible scope
-  const todayRecords = accessibleAttendance.filter((a) => a.date === selectedDate);
-  const flaggedToday = todayRecords
-    .filter((a) => a.status === 'absent' || a.status === 'late')
-    .map((rec) => {
-      const student = accessibleStudents.find((s) => s.id === rec.studentId);
-      return {
-        ...rec,
-        student,
-      };
-    })
-    .filter((item) => item.student !== undefined);
+  const flaggedToday = useMemo(() => {
+    const results: (typeof accessibleAttendance[number] & {
+      student: typeof accessibleStudents[number];
+    })[] = [];
+    for (const rec of accessibleAttendance) {
+      if (rec.date !== selectedDate || (rec.status !== 'absent' && rec.status !== 'late')) {
+        continue;
+      }
+      const student = studentById.get(rec.studentId);
+      if (student) {
+        results.push({ ...rec, student });
+      }
+    }
+    return results;
+  }, [accessibleAttendance, selectedDate, studentById]);
 
   // Find overdue or high outstanding invoices (hidden from Teachers)
-  const pendingInvoices = isTeacher
-    ? []
-    : accessibleInvoices
-        .filter((inv) => inv.status === 'overdue' || (inv.status === 'partial' && inv.balance > 500))
-        .slice(0, 4);
+  const pendingInvoices = useMemo(
+    () =>
+      isTeacher
+        ? []
+        : accessibleInvoices
+            .filter((inv) => inv.status === 'overdue' || (inv.status === 'partial' && inv.balance > 500))
+            .slice(0, 4),
+    [isTeacher, accessibleInvoices]
+  );
 
   return (
     <div className="space-y-6">
@@ -401,7 +414,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
               <div className="divide-y divide-slate-100">
                 {pendingInvoices.map((inv) => {
-                  const student = accessibleStudents.find((s) => s.id === inv.studentId);
+                  const student = studentById.get(inv.studentId);
                   return (
                     <div key={inv.id} className="p-4 flex items-center justify-between hover:bg-slate-50/80 transition-colors">
                       <div>

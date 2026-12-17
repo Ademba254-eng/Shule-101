@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect, useRef } from 'react';
+import React, { useState, useMemo, useEffect, useRef, lazy, Suspense } from 'react';
 import {
   ShieldCheck,
   ShieldAlert,
@@ -43,10 +43,23 @@ import {
   Pencil,
 } from 'lucide-react';
 import { Shule101Logo } from './Shule101Logo';
-import { ReceiptCustomizerTab } from './ReceiptCustomizerTab';
-import { CBCReportCardCustomizerTab } from './CBCReportCardCustomizerTab';
-import { CloudflareDatabaseTab } from './CloudflareDatabaseTab';
 import { useSchool } from '../context/SchoolContext';
+
+const ReceiptCustomizerTab = lazy(() =>
+  import('./ReceiptCustomizerTab').then((m) => ({ default: m.ReceiptCustomizerTab }))
+);
+const CBCReportCardCustomizerTab = lazy(() =>
+  import('./CBCReportCardCustomizerTab').then((m) => ({ default: m.CBCReportCardCustomizerTab }))
+);
+const CloudflareDatabaseTab = lazy(() =>
+  import('./CloudflareDatabaseTab').then((m) => ({ default: m.CloudflareDatabaseTab }))
+);
+
+const AdminTabFallback: React.FC = () => (
+  <div className="flex items-center justify-center py-16 text-xs font-semibold text-slate-400">
+    Loading module...
+  </div>
+);
 import {
   UserAccount,
   RegisteredSchool,
@@ -2705,8 +2718,8 @@ export const AdminView: React.FC<AdminViewProps> = ({
               <div className="space-y-2.5 text-xs">
                 <div className="p-3 bg-slate-950 rounded-xl border border-slate-800 flex justify-between items-center">
                   <div>
-                    <p className="font-bold text-slate-200">2-Step Verification (2FA)</p>
-                    <p className="text-slate-400 text-[11px]">Enforce TOTP/OTP across master administrative accounts</p>
+                    <p className="font-bold text-slate-200">2-Step Verification (Google Authenticator)</p>
+                    <p className="text-slate-400 text-[11px]">Enforce Username/Password + RFC 6238 TOTP across administrative accounts</p>
                   </div>
                   <span className="px-2 py-0.5 rounded bg-emerald-950 text-emerald-400 font-bold border border-emerald-800 text-[10px]">
                     ENFORCED
@@ -2752,7 +2765,9 @@ export const AdminView: React.FC<AdminViewProps> = ({
         {/* ------------------------------------------------------------- */}
         {activeAdminTab === 'receipt_customizer' && allowedTabs.includes('receipt_customizer') && (
           <div className="animate-in fade-in">
-            <ReceiptCustomizerTab />
+            <Suspense fallback={<AdminTabFallback />}>
+              <ReceiptCustomizerTab />
+            </Suspense>
           </div>
         )}
 
@@ -2761,7 +2776,9 @@ export const AdminView: React.FC<AdminViewProps> = ({
         {/* ------------------------------------------------------------- */}
         {activeAdminTab === 'cbc_customizer' && allowedTabs.includes('cbc_customizer') && (
           <div className="animate-in fade-in">
-            <CBCReportCardCustomizerTab />
+            <Suspense fallback={<AdminTabFallback />}>
+              <CBCReportCardCustomizerTab />
+            </Suspense>
           </div>
         )}
 
@@ -2770,7 +2787,9 @@ export const AdminView: React.FC<AdminViewProps> = ({
         {/* ------------------------------------------------------------- */}
         {activeAdminTab === 'database' && allowedTabs.includes('database') && (
           <div className="animate-in fade-in">
-            <CloudflareDatabaseTab />
+            <Suspense fallback={<AdminTabFallback />}>
+              <CloudflareDatabaseTab />
+            </Suspense>
           </div>
         )}
       </main>

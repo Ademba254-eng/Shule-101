@@ -56,6 +56,7 @@ interface CachedFirebaseCerts {
 
 let cachedFirebaseCerts: CachedFirebaseCerts | null = null;
 const recoveryAttemptWindows = new Map<string, { timestamps: number[]; lockedUntilMs: number }>();
+
 const MAX_RATE_LIMIT_ENTRIES = 1000;
 const VALID_UID_REGEX = /^[a-zA-Z0-9_-]{1,128}$/;
 const VALID_CLOUDFLARE_ID_REGEX = /^[a-fA-F0-9_-]{8,64}$/;
@@ -220,7 +221,12 @@ function analyzeSqlQuerySafety(rawSql: string): {
   return { trimmed, isDestructive, isMultiStatement, isReadOnly };
 }
 
+let cachedFirebaseRuntimeConfig: { projectId: string; firestoreDatabaseId: string } | null = null;
+
 function loadFirebaseRuntimeConfig(): { projectId: string; firestoreDatabaseId: string } {
+  if (cachedFirebaseRuntimeConfig) {
+    return cachedFirebaseRuntimeConfig;
+  }
   const fallback = {
     projectId: process.env.FIREBASE_PROJECT_ID || 'utilitarian-buckeye-tg33w',
     firestoreDatabaseId:
@@ -233,15 +239,17 @@ function loadFirebaseRuntimeConfig(): { projectId: string; firestoreDatabaseId: 
         projectId?: string;
         firestoreDatabaseId?: string;
       };
-      return {
+      cachedFirebaseRuntimeConfig = {
         projectId: parsed.projectId || fallback.projectId,
         firestoreDatabaseId: parsed.firestoreDatabaseId || fallback.firestoreDatabaseId,
       };
+      return cachedFirebaseRuntimeConfig;
     }
   } catch {
     // Use fallback config
   }
-  return fallback;
+  cachedFirebaseRuntimeConfig = fallback;
+  return cachedFirebaseRuntimeConfig;
 }
 
 function base64UrlToBuffer(input: string): Buffer {
@@ -424,6 +432,8 @@ async function queryFirestoreParentLinksServer(
   }
 }
 
+let adminSdkFirestoreSkipUntilMs = 0;
+
 async function resolvePrincipalFromRequest(
   req: Request,
   res: Response
@@ -455,22 +465,33 @@ async function resolvePrincipalFromRequest(
   let hasSuccessionDoc = false;
   let adminSdkAvailable = false;
 
-  try {
-    const { adminDb } = getFirebaseAdminClients();
-    const succAdminSnap = await adminDb.doc('admin_security/succession_config').get();
-    adminSdkAvailable = true;
-    hasSuccessionDoc = succAdminSnap.exists;
-    if (succAdminSnap.exists) {
-      const d = succAdminSnap.data() || {};
-      succSnapFields = {
-        primarySuperAdminUid: { stringValue: String(d.primarySuperAdminUid || '') },
-        primarySuperAdminEmail: { stringValue: String(d.primarySuperAdminEmail || '') },
-      };
+  if (Date.now() >= adminSdkFirestoreSkipUntilMs) {
+    try {
+      const { adminDb } = getFirebaseAdminClients();
+      const succAdminSnap = await Promise.race([
+        adminDb.doc('admin_security/succession_config').get(),
+        new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error('Admin SDK Firestore probe timeout')), 2500)
+        ),
+      ]);
+      adminSdkAvailable = true;
+      hasSuccessionDoc = succAdminSnap.exists;
+      if (succAdminSnap.exists) {
+        const d = succAdminSnap.data() || {};
+        succSnapFields = {
+          primarySuperAdminUid: { stringValue: String(d.primarySuperAdminUid || '') },
+          primarySuperAdminEmail: { stringValue: String(d.primarySuperAdminEmail || '') },
+        };
+      }
+    } catch (err) {
+      if (!isAdminSdkIamError(err)) {
+        adminSdkAvailable = false;
+      }
+      adminSdkFirestoreSkipUntilMs = Date.now() + 5 * 60_000;
     }
-  } catch (err) {
-    if (!isAdminSdkIamError(err)) {
-      adminSdkAvailable = false;
-    }
+  }
+
+  if (!adminSdkAvailable) {
     try {
       const succDoc = await fetchFirestoreDocument('admin_security/succession_config', idToken);
       hasSuccessionDoc = succDoc.exists;
@@ -880,17 +901,23 @@ interface CloudflareConfig {
   lastSyncAt: string | null;
 }
 
+let cachedCloudflareFileConfig: Partial<CloudflareConfig> | null = null;
+
 // Load server-side persisted config or environment variables
 function loadCloudflareConfig(): CloudflareConfig {
-  let fileConfig: Partial<CloudflareConfig> = {};
-  if (fs.existsSync(CONFIG_FILE_PATH)) {
-    try {
-      fileConfig = JSON.parse(fs.readFileSync(CONFIG_FILE_PATH, 'utf-8'));
-    } catch (e) {
-      console.warn('Failed to parse .cloudflare-config.json', e);
+  if (cachedCloudflareFileConfig === null) {
+    let parsed: Partial<CloudflareConfig> = {};
+    if (fs.existsSync(CONFIG_FILE_PATH)) {
+      try {
+        parsed = JSON.parse(fs.readFileSync(CONFIG_FILE_PATH, 'utf-8'));
+      } catch (e) {
+        console.warn('Failed to parse .cloudflare-config.json', e);
+      }
     }
+    cachedCloudflareFileConfig = parsed;
   }
 
+  const fileConfig = cachedCloudflareFileConfig;
   return {
     accountId: fileConfig.accountId || process.env.CLOUDFLARE_ACCOUNT_ID || '',
     databaseId: fileConfig.databaseId || process.env.CLOUDFLARE_DATABASE_ID || '',
@@ -903,6 +930,7 @@ function loadCloudflareConfig(): CloudflareConfig {
 }
 
 function saveCloudflareConfig(config: CloudflareConfig) {
+  cachedCloudflareFileConfig = { ...config };
   try {
     fs.writeFileSync(CONFIG_FILE_PATH, JSON.stringify(config, null, 2), {
       encoding: 'utf-8',
@@ -1044,20 +1072,24 @@ async function executeD1BatchUpsert(
   }
 }
 
+let cachedD1SchemaStatements: string[] | null = null;
+
 // Idempotently ensure all 8 Cloudflare D1 tables and indexes exist (CREATE TABLE/INDEX IF NOT EXISTS)
 async function ensureD1Schema(config: CloudflareConfig): Promise<void> {
-  const schemaPath = path.resolve(PROJECT_ROOT, 'cloudflare', 'schema.sql');
-  if (!fs.existsSync(schemaPath)) {
-    throw new Error('Schema file not found on server');
+  if (!cachedD1SchemaStatements) {
+    const schemaPath = path.resolve(PROJECT_ROOT, 'cloudflare', 'schema.sql');
+    if (!fs.existsSync(schemaPath)) {
+      throw new Error('Schema file not found on server');
+    }
+    const schemaSql = fs.readFileSync(schemaPath, 'utf-8');
+    const cleaned = schemaSql.replace(/^\s*--.*$/gm, '');
+    cachedD1SchemaStatements = cleaned
+      .split(';')
+      .map((s) => s.trim())
+      .filter(Boolean);
   }
-  const schemaSql = fs.readFileSync(schemaPath, 'utf-8');
-  const cleaned = schemaSql.replace(/^\s*--.*$/gm, '');
-  const statements = cleaned
-    .split(';')
-    .map((s) => s.trim())
-    .filter(Boolean);
 
-  for (const stmt of statements) {
+  for (const stmt of cachedD1SchemaStatements) {
     await executeD1Query(config, `${stmt};`);
   }
 }

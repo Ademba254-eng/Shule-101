@@ -3,15 +3,20 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect, useCallback, lazy, Suspense } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, lazy, Suspense } from 'react';
 import { ArrowLeft } from 'lucide-react';
 import { SchoolProvider, useSchool } from './context/SchoolContext';
 import { Navbar } from './components/Navbar';
-import { DashboardView } from './components/DashboardView';
-import { LoginPage } from './components/LoginPage';
 import { Shule101Logo } from './components/Shule101Logo';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { resendFirebaseVerificationEmail, mapFirebaseAuthError } from './firebase';
+
+const LoginPage = lazy(() =>
+  import('./components/LoginPage').then((m) => ({ default: m.LoginPage }))
+);
+const DashboardView = lazy(() =>
+  import('./components/DashboardView').then((m) => ({ default: m.DashboardView }))
+);
 
 const PerformanceView = lazy(() =>
   import('./components/PerformanceView').then((m) => ({ default: m.PerformanceView }))
@@ -62,6 +67,15 @@ const ViewFallback: React.FC = () => (
   </div>
 );
 
+const TAB_LABELS: Record<string, string> = {
+  dashboard: 'Dashboard',
+  performance: 'Academic Performance',
+  attendance: 'Attendance Register',
+  fees: 'Student Fees',
+  messaging: 'Parent Messaging',
+  students: 'Student Directory',
+};
+
 const MainContent: React.FC = () => {
   const {
     activeRole,
@@ -85,6 +99,15 @@ const MainContent: React.FC = () => {
     isDirectorateAdmin ||
     (activeRole === 'staff' && (activeDivision === 'finance' || activeDivision === 'principal'));
 
+  const accessibleStudentIdSet = useMemo(
+    () => new Set(accessibleStudents.map((s) => s.id)),
+    [accessibleStudents]
+  );
+  const accessibleInvoiceIdSet = useMemo(
+    () => new Set(accessibleInvoices.map((inv) => inv.id)),
+    [accessibleInvoices]
+  );
+
   const [verifyBannerDismissed, setVerifyBannerDismissed] = useState<boolean>(false);
   const [verifyBusy, setVerifyBusy] = useState<boolean>(false);
   const [verifyNotice, setVerifyNotice] = useState<string | null>(null);
@@ -95,15 +118,6 @@ const MainContent: React.FC = () => {
   // Navigation tab & Back history state
   const [currentTab, setCurrentTab] = useState<string>('dashboard');
   const [tabHistory, setTabHistory] = useState<string[]>([]);
-
-  const TAB_LABELS: Record<string, string> = {
-    dashboard: 'Dashboard',
-    performance: 'Academic Performance',
-    attendance: 'Attendance Register',
-    fees: 'Student Fees',
-    messaging: 'Parent Messaging',
-    students: 'Student Directory',
-  };
 
   useEffect(() => {
     if (!currentUser) {
@@ -237,7 +251,11 @@ const MainContent: React.FC = () => {
 
   // If no user is authenticated AND not accessing admin via URL
   if (!currentUser && currentTab !== 'admin' && !simulatedForbidden) {
-    return <LoginPage />;
+    return (
+      <Suspense fallback={<ViewFallback />}>
+        <LoginPage />
+      </Suspense>
+    );
   }
 
   // MANDATORY FIRST-TIME LEGAL CONSENT GATE (Privacy Policy & Terms and Conditions)
@@ -282,7 +300,7 @@ const MainContent: React.FC = () => {
 
   // Handlers for standard school modals (validated against authorized student/invoice scope)
   const handleOpenReportCard = (studentId: string) => {
-    if (!accessibleStudents.some((s) => s.id === studentId)) {
+    if (!accessibleStudentIdSet.has(studentId)) {
       logSecurityEvent({
         eventType: 'AUTH_FAILURE_403',
         severity: 'high',
@@ -310,7 +328,7 @@ const MainContent: React.FC = () => {
       });
       return;
     }
-    if (invoiceId && !accessibleInvoices.some((inv) => inv.id === invoiceId)) {
+    if (invoiceId && !accessibleInvoiceIdSet.has(invoiceId)) {
       logSecurityEvent({
         eventType: 'AUTH_FAILURE_403',
         severity: 'high',
@@ -327,7 +345,7 @@ const MainContent: React.FC = () => {
   };
 
   const handleOpenStudentDetail = (studentId: string) => {
-    if (!accessibleStudents.some((s) => s.id === studentId)) {
+    if (!accessibleStudentIdSet.has(studentId)) {
       logSecurityEvent({
         eventType: 'AUTH_FAILURE_403',
         severity: 'high',
@@ -586,7 +604,7 @@ const MainContent: React.FC = () => {
           />
         )}
 
-        {detailStudentId && accessibleStudents.some((s) => s.id === detailStudentId) && (
+        {detailStudentId && accessibleStudentIdSet.has(detailStudentId) && (
           <StudentDetailModal
             studentId={detailStudentId}
             onClose={() => setDetailStudentId(null)}
@@ -595,7 +613,7 @@ const MainContent: React.FC = () => {
           />
         )}
 
-        {reportCardStudentId && accessibleStudents.some((s) => s.id === reportCardStudentId) && (
+        {reportCardStudentId && accessibleStudentIdSet.has(reportCardStudentId) && (
           <ReportCardModal
             studentId={reportCardStudentId}
             onClose={() => setReportCardStudentId(null)}
@@ -604,7 +622,7 @@ const MainContent: React.FC = () => {
 
         {isPaymentModalOpen &&
           !isTeacherOnly &&
-          (!paymentInvoiceId || accessibleInvoices.some((inv) => inv.id === paymentInvoiceId)) && (
+          (!paymentInvoiceId || accessibleInvoiceIdSet.has(paymentInvoiceId)) && (
             <PaymentModal
               invoiceId={paymentInvoiceId}
               onClose={() => {

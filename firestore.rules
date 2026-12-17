@@ -316,6 +316,54 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidAdminUsernameMapping(data, targetHash) {
+      return data.keys().hasAll(['usernameHash', 'uid', 'email', 'updatedAt'])
+        && data.keys().hasOnly(['usernameHash', 'uid', 'email', 'updatedAt'])
+        && data.usernameHash is string
+        && data.usernameHash.size() == 64
+        && data.usernameHash.matches('^[a-f0-9]{64}$')
+        && data.usernameHash == targetHash
+        && data.uid is string
+        && data.uid.size() >= 1 && data.uid.size() <= 128
+        && isValidId(data.uid)
+        && data.email is string
+        && data.email.size() >= 3 && data.email.size() <= 254
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAdminPortalCredentials(data, targetUserId) {
+      return data.keys().hasAll([
+          'uid',
+          'username',
+          'usernameHash',
+          'email',
+          'configuredAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid',
+          'username',
+          'usernameHash',
+          'email',
+          'configuredAt',
+          'updatedAt'
+        ])
+        && data.uid is string
+        && data.uid.size() >= 1 && data.uid.size() <= 128
+        && isValidId(data.uid)
+        && data.uid == targetUserId
+        && data.username is string
+        && data.username.size() >= 3 && data.username.size() <= 40
+        && data.username.matches('^[a-z0-9._-]+$')
+        && data.usernameHash is string
+        && data.usernameHash.size() == 64
+        && data.usernameHash.matches('^[a-f0-9]{64}$')
+        && data.email is string
+        && data.email.size() >= 3 && data.email.size() <= 254
+        && data.configuredAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     function isValidUserDirectoryEntry(data, targetUserId) {
       return data.keys().hasAll([
           'uid',
@@ -1715,11 +1763,12 @@ service cloud.firestore {
         allow delete: if false;
       }
 
-      // Strictly isolated PII (email, phone, admissionNo) & per-admin TOTP 2FA config
+      // Strictly isolated PII (email, phone, admissionNo), portal credentials, & TOTP 2FA config
       match /private/{docId} {
         allow get: if isValidId(userId) && isValidId(docId) && (
           (docId == 'info' && (isOwner(userId) || isSuperOrSystemAdmin())) ||
-          (docId == 'totp' && isOwner(userId) && isAnyAdmin())
+          (docId == 'totp' && isOwner(userId) && isAnyAdmin()) ||
+          (docId == 'portal_credentials' && isOwner(userId) && isAnyAdmin())
         );
         allow list: if false;
         allow create: if isSignedIn()
@@ -1738,6 +1787,13 @@ service cloud.firestore {
               && isAnyAdmin()
               && isValidAdminTotpConfig(incoming(), userId)
               && incoming().enrolledAt == request.time
+            ) ||
+            (
+              docId == 'portal_credentials'
+              && isAnyAdmin()
+              && isValidAdminPortalCredentials(incoming(), userId)
+              && matchesCallerEmail(incoming().email)
+              && incoming().configuredAt == request.time
             )
           );
         allow update: if isSignedIn()
@@ -1786,6 +1842,20 @@ service cloud.firestore {
                 'lockedUntil',
                 'updatedAt'
               ])
+            ) ||
+            (
+              docId == 'portal_credentials'
+              && isOwner(userId)
+              && isAnyAdmin()
+              && isValidAdminPortalCredentials(incoming(), userId)
+              && matchesCallerEmail(incoming().email)
+              && incoming().configuredAt == existing().configuredAt
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'username',
+                'usernameHash',
+                'email',
+                'updatedAt'
+              ])
             )
           );
         allow delete: if false;
@@ -1807,6 +1877,31 @@ service cloud.firestore {
           && incoming().acceptedAt == request.time;
         allow update, delete: if false;
       }
+    }
+
+    // SHA-256 hashed Admin Username -> Registered Email lookup (no listing allowed)
+    match /admin_usernames/{usernameHash} {
+      allow get: if usernameHash is string && usernameHash.matches('^[a-f0-9]{64}$');
+      allow list: if false;
+      allow create: if usernameHash is string
+        && usernameHash.matches('^[a-f0-9]{64}$')
+        && isAnyAdmin()
+        && isValidAdminUsernameMapping(incoming(), usernameHash)
+        && incoming().uid == request.auth.uid
+        && matchesCallerEmail(incoming().email)
+        && incoming().updatedAt == request.time;
+      allow update: if usernameHash is string
+        && usernameHash.matches('^[a-f0-9]{64}$')
+        && isAnyAdmin()
+        && existing().uid == request.auth.uid
+        && isValidAdminUsernameMapping(incoming(), usernameHash)
+        && incoming().uid == request.auth.uid
+        && matchesCallerEmail(incoming().email)
+        && incoming().updatedAt == request.time;
+      allow delete: if usernameHash is string
+        && usernameHash.matches('^[a-f0-9]{64}$')
+        && isAnyAdmin()
+        && existing().uid == request.auth.uid;
     }
   }
 }

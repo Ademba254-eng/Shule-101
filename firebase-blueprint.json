@@ -299,6 +299,32 @@
       },
       "required": ["uid", "secretBase32", "enabled", "failedAttempts", "enrolledAt", "updatedAt"]
     },
+    "AdminPortalCredentials": {
+      "title": "AdminPortalCredentials",
+      "description": "Private admin portal username and credential configuration stored per verified administrator UID.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "username": { "type": "string", "minLength": 3, "maxLength": 40, "pattern": "^[a-z0-9._-]+$" },
+        "usernameHash": { "type": "string", "minLength": 64, "maxLength": 64, "pattern": "^[a-f0-9]{64}$" },
+        "email": { "type": "string", "format": "email", "minLength": 3, "maxLength": 254 },
+        "configuredAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "username", "usernameHash", "email", "configuredAt", "updatedAt"]
+    },
+    "AdminUsernameMapping": {
+      "title": "AdminUsernameMapping",
+      "description": "SHA-256 keyed lookup mapping admin username hashes to verified admin emails without permitting collection listing.",
+      "type": "object",
+      "properties": {
+        "usernameHash": { "type": "string", "minLength": 64, "maxLength": 64, "pattern": "^[a-f0-9]{64}$" },
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "minLength": 3, "maxLength": 254 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["usernameHash", "uid", "email", "updatedAt"]
+    },
     "UserDirectoryEntry": {
       "title": "UserDirectoryEntry",
       "description": "Admin-searchable registry of Firebase-authenticated users. Institutional admins (role: admin) operate school-independently without schoolId/schoolName, whereas school-affiliated staff and parents require schoolId and schoolName.",
@@ -509,7 +535,7 @@
     },
     "/users/{userId}/private/{docId}": {
       "schema": { "$ref": "#/entities/UserPrivateInfo" },
-      "description": "PII-isolated private account metadata (`info`) and per-admin TOTP 2FA configuration (`totp`), strictly isolated per owner."
+      "description": "PII-isolated private account metadata (`info`), per-admin credential metadata (`portal_credentials`), and legacy TOTP 2FA configuration (`totp`), strictly isolated per owner."
     },
     "/users/{userId}/consent/{consentId}": {
       "schema": { "$ref": "#/entities/UserConsentRecord" },
@@ -522,6 +548,10 @@
     "/admins/{userId}": {
       "schema": { "$ref": "#/entities/AdminRecord" },
       "description": "Three-tier administrator registry managed exclusively by the Super Administrator."
+    },
+    "/admin_usernames/{usernameHash}": {
+      "schema": { "$ref": "#/entities/AdminUsernameMapping" },
+      "description": "SHA-256 hash-indexed admin username lookup records (`allow list: if false`) restricted to verified Directorate Administrators."
     },
     "/admin_revocations/{userId}": {
       "schema": { "$ref": "#/entities/AdminRevocationRecord" },

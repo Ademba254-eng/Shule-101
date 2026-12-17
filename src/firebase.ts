@@ -8,6 +8,8 @@ import {
   signInWithPopup,
   reauthenticateWithCredential,
   reauthenticateWithPopup,
+  linkWithCredential,
+  updatePassword,
   sendPasswordResetEmail,
   sendEmailVerification,
   updateProfile,
@@ -29,15 +31,17 @@ import {
   where,
   setDoc,
   updateDoc,
+  deleteDoc,
+  deleteField,
   serverTimestamp,
   writeBatch,
   onSnapshot,
   Timestamp,
-  deleteField,
 } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
 import {
   AdminLevel,
+  AdminPortalCredentialsStatus,
   DepartmentAdminScope,
   FirebaseAdminAuditEntry,
   FirebaseAdminRecord,
@@ -51,6 +55,27 @@ import {
   UserAccount,
 } from './types';
 import { LEGAL_CONSENT_DOC_ID, LEGAL_POLICY_VERSION } from './data/legalPolicies';
+import {
+  TOTP_ISSUER_NAME,
+  generateTotpSecretBase32,
+  normalizeTotpSecretBase32,
+  formatTotpSecretGrouped,
+  decodeBase32ToBytes,
+  buildTotpOtpAuthUri,
+  computeTotpForCounter,
+  verifyTotpCode,
+} from './utils/totp';
+
+export {
+  TOTP_ISSUER_NAME,
+  generateTotpSecretBase32,
+  normalizeTotpSecretBase32,
+  formatTotpSecretGrouped,
+  decodeBase32ToBytes,
+  buildTotpOtpAuthUri,
+  computeTotpForCounter,
+  verifyTotpCode,
+};
 
 export const ROOT_ADMIN_EMAIL = 'adembadickson@gmail.com';
 export const ROOT_ADMIN_UID = 'kFi7bEcoEzPsp2c9hwMTBIG58V42';
@@ -2710,130 +2735,221 @@ export async function claimSuperAdminSuccession(successionKey: string): Promise<
 }
 
 // -------------------------------------------------------------
-// RFC 6238 TOTP (AUTHENTICATOR APP 2FA) FOR VERIFIED ADMINS
+// ADMIN PORTAL USERNAME + PASSWORD SETUP & GOOGLE AUTHENTICATOR (TOTP)
 // -------------------------------------------------------------
 
-const BASE32_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+const ADMIN_USERNAME_REGEX = /^[a-z0-9._-]{3,40}$/;
 
-export function generateTotpSecretBase32(byteLength = 20): string {
-  const bytes = new Uint8Array(byteLength);
-  window.crypto.getRandomValues(bytes);
-  let bits = 0;
-  let value = 0;
-  let output = '';
+export function normalizeAdminUsername(raw: string): string {
+  return raw.trim().toLowerCase();
+}
 
-  for (let i = 0; i < bytes.length; i++) {
-    value = (value << 8) | bytes[i];
-    bits += 8;
-    while (bits >= 5) {
-      output += BASE32_ALPHABET[(value >>> (bits - 5)) & 31];
-      bits -= 5;
+export function isValidAdminUsername(username: string): boolean {
+  return ADMIN_USERNAME_REGEX.test(normalizeAdminUsername(username));
+}
+
+export async function hashAdminUsername(username: string): Promise<string> {
+  const clean = normalizeAdminUsername(username);
+  const digest = await window.crypto.subtle.digest('SHA-256', new TextEncoder().encode(clean));
+  return bytesToHex(new Uint8Array(digest));
+}
+
+export async function resolveAdminEmailByUsername(usernameOrEmail: string): Promise<string | null> {
+  const clean = usernameOrEmail.trim().toLowerCase();
+  if (!clean) return null;
+  if (clean.includes('@')) {
+    return clean;
+  }
+  if (!isValidAdminUsername(clean)) {
+    return null;
+  }
+  const hashHex = await hashAdminUsername(clean);
+  const snap = await getDoc(doc(db, 'admin_usernames', hashHex));
+  if (!snap.exists()) return null;
+  const email = String(snap.data()?.email || '').trim().toLowerCase();
+  return email || null;
+}
+
+export async function getAdminPortalCredentialsStatus(): Promise<AdminPortalCredentialsStatus> {
+  const caller = auth.currentUser;
+  if (!caller || !caller.emailVerified || !caller.email) {
+    return { configured: false };
+  }
+
+  try {
+    const check = await checkIsFirebaseAdmin(caller);
+    if (!check.isAdmin) {
+      return { configured: false };
+    }
+
+    const hasPasswordProvider = caller.providerData?.some((p) => p.providerId === 'password') ?? false;
+    const snap = await getDoc(doc(db, 'users', caller.uid, 'private', 'portal_credentials'));
+    if (!snap.exists()) {
+      return {
+        configured: false,
+        email: caller.email.trim().toLowerCase(),
+        hasPasswordProvider,
+      };
+    }
+
+    const data = snap.data();
+    const username = typeof data.username === 'string' ? data.username : undefined;
+    return {
+      configured: Boolean(username && hasPasswordProvider),
+      username,
+      email: String(data.email || caller.email).trim().toLowerCase(),
+      hasPasswordProvider,
+      configuredAtIso: timestampToIso(data.configuredAt),
+      updatedAtIso: timestampToIso(data.updatedAt),
+    };
+  } catch {
+    return { configured: false };
+  }
+}
+
+export async function saveAdminPortalCredentials(params: {
+  username: string;
+  password: string;
+}): Promise<AdminPortalCredentialsStatus> {
+  const caller = auth.currentUser;
+  if (!caller || !caller.emailVerified || !caller.email) {
+    throw new Error('Sign in with your verified administrator email account before creating credentials.');
+  }
+
+  const check = await checkIsFirebaseAdmin(caller);
+  if (!check.isAdmin) {
+    throw new Error('403 Forbidden: Only verified Directorate Administrators can configure portal credentials.');
+  }
+
+  const cleanUsername = normalizeAdminUsername(params.username);
+  if (!isValidAdminUsername(cleanUsername)) {
+    throw new Error(
+      'Username must be 3–40 characters using lowercase letters, numbers, dots (.), underscores (_), or hyphens (-).'
+    );
+  }
+  if (!params.password || params.password.length < 8 || !/[a-zA-Z]/.test(params.password) || !/\d/.test(params.password)) {
+    throw new Error('Password must be at least 8 characters and include both letters and numbers.');
+  }
+
+  const cleanEmail = caller.email.trim().toLowerCase();
+  const cleanUid = sanitizeId(caller.uid, caller.uid.slice(0, 128), 128);
+  const usernameHash = await hashAdminUsername(cleanUsername);
+
+  const mappingRef = doc(db, 'admin_usernames', usernameHash);
+  const existingMapSnap = await getDoc(mappingRef);
+  if (existingMapSnap.exists() && existingMapSnap.data()?.uid !== cleanUid) {
+    throw new Error('This admin username is already in use. Choose another unique username.');
+  }
+
+  const credRef = doc(db, 'users', cleanUid, 'private', 'portal_credentials');
+  const existingCredSnap = await getDoc(credRef);
+  const previousHash =
+    existingCredSnap.exists() && typeof existingCredSnap.data()?.usernameHash === 'string'
+      ? existingCredSnap.data()!.usernameHash
+      : '';
+
+  const hasPasswordProvider = caller.providerData?.some((p) => p.providerId === 'password') ?? false;
+  if (!hasPasswordProvider) {
+    const emailCred = EmailAuthProvider.credential(cleanEmail, params.password);
+    try {
+      await linkWithCredential(caller, emailCred);
+      await reload(caller);
+    } catch (linkErr: any) {
+      const code = String(linkErr?.code || '');
+      if (code === 'auth/provider-already-linked') {
+        await updatePassword(caller, params.password);
+      } else if (code === 'auth/requires-recent-login') {
+        await reauthenticateWithPopup(caller, googleProvider);
+        await linkWithCredential(caller, emailCred);
+        await reload(caller);
+      } else {
+        throw linkErr;
+      }
+    }
+  } else {
+    try {
+      await updatePassword(caller, params.password);
+    } catch (pwdErr: any) {
+      const code = String(pwdErr?.code || '');
+      if (code === 'auth/requires-recent-login' && caller.providerData?.some((p) => p.providerId === 'google.com')) {
+        await reauthenticateWithPopup(caller, googleProvider);
+        await updatePassword(caller, params.password);
+      } else {
+        throw pwdErr;
+      }
     }
   }
-  if (bits > 0) {
-    output += BASE32_ALPHABET[(value << (5 - bits)) & 31];
-  }
-  return output;
-}
 
-function decodeBase32Secret(rawSecret: string): Uint8Array {
-  const clean = rawSecret.trim().replace(/[\s=-]+/g, '').toUpperCase();
-  if (!/^[A-Z2-7]{16,64}$/.test(clean)) {
-    throw new Error('Invalid Base32 TOTP secret format.');
-  }
-  let bits = 0;
-  let value = 0;
-  const out: number[] = [];
+  const batch = writeBatch(db);
+  batch.set(mappingRef, {
+    usernameHash,
+    uid: cleanUid,
+    email: cleanEmail,
+    updatedAt: serverTimestamp(),
+  });
 
-  for (let i = 0; i < clean.length; i++) {
-    const idx = BASE32_ALPHABET.indexOf(clean[i]);
-    if (idx === -1) {
-      throw new Error('Invalid Base32 character in TOTP secret.');
-    }
-    value = (value << 5) | idx;
-    bits += 5;
-    if (bits >= 8) {
-      out.push((value >>> (bits - 8)) & 0xff);
-      bits -= 8;
-    }
-  }
-  return new Uint8Array(out);
-}
-
-export function buildTotpOtpAuthUri(
-  email: string,
-  secretBase32: string,
-  issuer = 'Shule101'
-): string {
-  const cleanEmail = clampString(email.toLowerCase(), 254) || 'admin@shule101.edu';
-  const cleanSecret = secretBase32.trim().replace(/[\s=-]+/g, '').toUpperCase();
-  const label = `${encodeURIComponent(issuer)}:${encodeURIComponent(cleanEmail)}`;
-  return `otpauth://totp/${label}?secret=${encodeURIComponent(cleanSecret)}&issuer=${encodeURIComponent(issuer)}&algorithm=SHA1&digits=6&period=30`;
-}
-
-async function computeTotpForCounter(secretBase32: string, counter: number): Promise<string> {
-  const keyBytes = decodeBase32Secret(secretBase32);
-  const keyBuffer = keyBytes.buffer.slice(
-    keyBytes.byteOffset,
-    keyBytes.byteOffset + keyBytes.byteLength
-  ) as ArrayBuffer;
-
-  const counterBytes = new Uint8Array(8);
-  const high = Math.floor(counter / 0x100000000);
-  const low = counter >>> 0;
-  counterBytes[0] = (high >>> 24) & 0xff;
-  counterBytes[1] = (high >>> 16) & 0xff;
-  counterBytes[2] = (high >>> 8) & 0xff;
-  counterBytes[3] = high & 0xff;
-  counterBytes[4] = (low >>> 24) & 0xff;
-  counterBytes[5] = (low >>> 16) & 0xff;
-  counterBytes[6] = (low >>> 8) & 0xff;
-  counterBytes[7] = low & 0xff;
-
-  const cryptoKey = await window.crypto.subtle.importKey(
-    'raw',
-    keyBuffer,
-    { name: 'HMAC', hash: 'SHA-1' },
-    false,
-    ['sign']
-  );
-
-  const signature = await window.crypto.subtle.sign('HMAC', cryptoKey, counterBytes);
-  const hmac = new Uint8Array(signature);
-  const offset = hmac[hmac.length - 1] & 0x0f;
-  const binaryCode =
-    ((hmac[offset] & 0x7f) << 24) |
-    ((hmac[offset + 1] & 0xff) << 16) |
-    ((hmac[offset + 2] & 0xff) << 8) |
-    (hmac[offset + 3] & 0xff);
-
-  return String(binaryCode % 1000000).padStart(6, '0');
-}
-
-async function verifyTotpCode(
-  secretBase32: string,
-  candidateCode: string,
-  windowSteps = 1
-): Promise<boolean> {
-  const cleanCode = candidateCode.trim().replace(/[\s-]+/g, '');
-  if (!/^\d{6}$/.test(cleanCode)) {
-    return false;
+  if (existingCredSnap.exists()) {
+    batch.update(credRef, {
+      username: cleanUsername,
+      usernameHash,
+      email: cleanEmail,
+      updatedAt: serverTimestamp(),
+    });
+  } else {
+    batch.set(credRef, {
+      uid: cleanUid,
+      username: cleanUsername,
+      usernameHash,
+      email: cleanEmail,
+      configuredAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
   }
 
-  const currentCounter = Math.floor(Date.now() / 1000 / 30);
-  let matched = false;
-  for (let delta = -windowSteps; delta <= windowSteps; delta++) {
-    const expected = await computeTotpForCounter(secretBase32, currentCounter + delta);
-    if (timingSafeEqualHex(cleanCode, expected)) {
-      matched = true;
+  await batch.commit();
+
+  if (previousHash && previousHash !== usernameHash) {
+    try {
+      await deleteDoc(doc(db, 'admin_usernames', previousHash));
+    } catch {
+      // Non-blocking cleanup of superseded username mapping
     }
   }
-  return matched;
+
+  void appendFirebaseAdminAuditLog({
+    eventType: 'ADMIN_PORTAL_CREDENTIALS_SET',
+    severity: 'medium',
+    actorAdminLevel: check.adminLevel || undefined,
+    targetResource: `/users/${cleanUid}/private/portal_credentials`,
+    details: `Administrator ${cleanEmail} configured Admin Portal username (${cleanUsername}) and password sign-in.`,
+    status: 'success',
+  }).catch(() => {});
+
+  return {
+    configured: true,
+    username: cleanUsername,
+    email: cleanEmail,
+    hasPasswordProvider: true,
+    updatedAtIso: new Date().toISOString(),
+  };
 }
+
+export async function sendAdminPasswordReset(usernameOrEmail: string): Promise<{ sentToEmail: string }> {
+  const resolvedEmail = await resolveAdminEmailByUsername(usernameOrEmail);
+  if (!resolvedEmail || !resolvedEmail.includes('@')) {
+    throw new Error(
+      'No registered administrator email matched that username or email address. Try entering your verified email address.'
+    );
+  }
+  await sendPasswordResetEmail(auth, resolvedEmail);
+  return { sentToEmail: resolvedEmail };
+}
+
+const TOTP_MAX_ATTEMPTS = 5;
 
 export async function getAdminTotpStatus(): Promise<FirebaseTotpStatus> {
   const caller = auth.currentUser;
-  if (!caller || !caller.emailVerified) {
+  if (!caller || !caller.emailVerified || !caller.email) {
     return { enrolled: false };
   }
 
@@ -2856,7 +2972,7 @@ export async function getAdminTotpStatus(): Promise<FirebaseTotpStatus> {
         : undefined;
 
     return {
-      enrolled: Boolean(data.enabled && data.secretBase32),
+      enrolled: Boolean(data.enabled && typeof data.secretBase32 === 'string' && data.secretBase32.length >= 16),
       enrolledAtIso: timestampToIso(data.enrolledAt),
       updatedAtIso: timestampToIso(data.updatedAt),
       failedAttempts: Number(data.failedAttempts || 0),
@@ -2869,79 +2985,80 @@ export async function getAdminTotpStatus(): Promise<FirebaseTotpStatus> {
 
 export async function enrollAdminTotpSecret(
   secretBase32: string,
-  verificationCode: string
-): Promise<{ enrolled: boolean; reason?: string }> {
+  firstVerificationCode: string
+): Promise<FirebaseTotpStatus> {
   const caller = auth.currentUser;
   if (!caller || !caller.emailVerified || !caller.email) {
-    return {
-      enrolled: false,
-      reason: 'Signed-in, email-verified Firebase Administrator required to enroll Authenticator 2FA.',
-    };
+    throw new Error('Sign in with your verified administrator account before activating Google Authenticator.');
   }
 
   const check = await checkIsFirebaseAdmin(caller);
   if (!check.isAdmin) {
-    return {
-      enrolled: false,
-      reason: '403 Forbidden: Only approved Directorate Administrators can enroll Admin 2FA.',
-    };
+    throw new Error('403 Forbidden: Only verified Directorate Administrators can configure Google Authenticator.');
   }
 
-  const cleanSecret = secretBase32.trim().replace(/[\s=-]+/g, '').toUpperCase();
-  if (!/^[A-Z2-7]{16,64}$/.test(cleanSecret)) {
-    return { enrolled: false, reason: 'Generated TOTP secret key is invalid.' };
+  const cleanSecret = normalizeTotpSecretBase32(secretBase32);
+  if (cleanSecret.length < 16 || cleanSecret.length > 64 || !/^[A-Z2-7]+$/.test(cleanSecret)) {
+    throw new Error('Invalid Authenticator setup key format. Regenerate a new Base32 key and try again.');
   }
 
-  const valid = await verifyTotpCode(cleanSecret, verificationCode, 1);
+  const cleanCode = firstVerificationCode.trim().replace(/[\s-]+/g, '');
+  if (!/^\d{6}$/.test(cleanCode)) {
+    throw new Error('Enter the 6-digit code shown in Google Authenticator to confirm setup.');
+  }
+
+  const valid = await verifyTotpCode(cleanSecret, cleanCode);
   if (!valid) {
-    return {
-      enrolled: false,
-      reason:
-        'Invalid 6-digit Authenticator code. Confirm you scanned/entered the key and that your device clock is synchronized.',
-    };
+    throw new Error(
+      'That 6-digit code did not match this setup key. Ensure Type of key is set to "Time-based" and your device clock is automatic.'
+    );
   }
 
-  const path = `users/${caller.uid}/private/totp`;
-  const totpRef = doc(db, 'users', caller.uid, 'private', 'totp');
+  const cleanUid = sanitizeId(caller.uid, caller.uid.slice(0, 128), 128);
+  const totpRef = doc(db, 'users', cleanUid, 'private', 'totp');
+  const existingSnap = await getDoc(totpRef);
 
-  try {
-    const existingSnap = await getDoc(totpRef);
-    if (existingSnap.exists()) {
-      await updateDoc(totpRef, {
-        secretBase32: cleanSecret,
-        enabled: true,
-        failedAttempts: 0,
-        ...(existingSnap.data()?.lockedUntil ? { lockedUntil: deleteField() } : {}),
-        updatedAt: serverTimestamp(),
-      });
-    } else {
-      await setDoc(totpRef, {
-        uid: sanitizeId(caller.uid, caller.uid.slice(0, 128), 128),
-        secretBase32: cleanSecret,
-        enabled: true,
-        failedAttempts: 0,
-        enrolledAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    }
-
-    void appendFirebaseAdminAuditLog({
-      eventType: 'ADMIN_2FA_TOTP_ENROLLED',
-      severity: 'medium',
-      actorAdminLevel: check.adminLevel || undefined,
-      targetResource: `/${path}`,
-      details: `Administrator ${caller.email} enrolled RFC 6238 Authenticator App TOTP 2FA.`,
-      status: 'success',
-    }).catch(() => {});
-
-    return { enrolled: true };
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
+  if (existingSnap.exists()) {
+    await updateDoc(totpRef, {
+      secretBase32: cleanSecret,
+      enabled: true,
+      failedAttempts: 0,
+      lockedUntil: deleteField(),
+      updatedAt: serverTimestamp(),
+    });
+  } else {
+    await setDoc(totpRef, {
+      uid: cleanUid,
+      secretBase32: cleanSecret,
+      enabled: true,
+      failedAttempts: 0,
+      enrolledAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
   }
+
+  void appendFirebaseAdminAuditLog({
+    eventType: 'ADMIN_2FA_TOTP_ENROLLED',
+    severity: 'high',
+    actorAdminLevel: check.adminLevel || undefined,
+    targetResource: `/users/${cleanUid}/private/totp`,
+    details: `Administrator ${caller.email.toLowerCase()} enrolled and verified Google Authenticator (RFC 6238 TOTP).`,
+    status: 'success',
+  }).catch(() => {});
+
+  return {
+    enrolled: true,
+    failedAttempts: 0,
+    enrolledAtIso: existingSnap.exists()
+      ? timestampToIso(existingSnap.data()?.enrolledAt)
+      : new Date().toISOString(),
+    updatedAtIso: new Date().toISOString(),
+  };
 }
 
 export async function verifyAdminTotpChallenge(candidateCode: string): Promise<{
   valid: boolean;
+  notEnrolled?: boolean;
   attemptsRemaining?: number;
   lockedUntilIso?: string;
   reason?: string;
@@ -2953,88 +3070,101 @@ export async function verifyAdminTotpChallenge(candidateCode: string): Promise<{
 
   const check = await checkIsFirebaseAdmin(caller);
   if (!check.isAdmin) {
+    return { valid: false, reason: '403 Forbidden: Verified Directorate Administrator clearance required.' };
+  }
+
+  const cleanUid = sanitizeId(caller.uid, caller.uid.slice(0, 128), 128);
+  const totpRef = doc(db, 'users', cleanUid, 'private', 'totp');
+  const snap = await getDoc(totpRef);
+  if (!snap.exists()) {
     return {
       valid: false,
-      reason: '403 Forbidden: Only administrators approved by the Super Administrator can access the Admin Portal.',
+      notEnrolled: true,
+      reason: 'Google Authenticator is not yet set up for this account.',
     };
   }
 
-  const path = `users/${caller.uid}/private/totp`;
-  const totpRef = doc(db, 'users', caller.uid, 'private', 'totp');
-
-  try {
-    const snap = await getDoc(totpRef);
-    if (!snap.exists() || !snap.data()?.enabled || !snap.data()?.secretBase32) {
-      return {
-        valid: false,
-        reason: 'Authenticator App (TOTP) 2FA is not enrolled yet for your account. Complete setup below first.',
-      };
-    }
-
-    const data = snap.data();
-    const currentFailures = Number(data.failedAttempts || 0);
-    const lockedUntilTs = data.lockedUntil as { toDate?: () => Date } | undefined;
-    const lockedUntilDate =
-      lockedUntilTs && typeof lockedUntilTs.toDate === 'function' ? lockedUntilTs.toDate() : null;
-
-    if (lockedUntilDate && lockedUntilDate.getTime() > Date.now()) {
-      return {
-        valid: false,
-        lockedUntilIso: lockedUntilDate.toISOString(),
-        attemptsRemaining: 0,
-        reason: `Authenticator 2FA temporarily locked until ${lockedUntilDate.toLocaleTimeString()} after repeated invalid codes.`,
-      };
-    }
-
-    const isMatch = await verifyTotpCode(String(data.secretBase32), candidateCode, 1);
-    if (isMatch) {
-      if (currentFailures > 0 || lockedUntilDate) {
-        await updateDoc(totpRef, {
-          failedAttempts: 0,
-          ...(data.lockedUntil ? { lockedUntil: deleteField() } : {}),
-          updatedAt: serverTimestamp(),
-        });
-      }
-      return { valid: true };
-    }
-
-    const nextFailures = currentFailures + 1;
-    const isNowLocked = nextFailures >= MAX_RECOVERY_ATTEMPTS;
-    const lockExpiry = new Date(Date.now() + LOCKOUT_DURATION_MS);
-
-    await updateDoc(totpRef, {
-      failedAttempts: nextFailures,
-      ...(isNowLocked ? { lockedUntil: Timestamp.fromDate(lockExpiry) } : {}),
-      updatedAt: serverTimestamp(),
-    });
-
-    if (isNowLocked) {
-      void appendFirebaseAdminAuditLog({
-        eventType: 'AUTH_FAILURE_403',
-        severity: 'critical',
-        actorAdminLevel: check.adminLevel || undefined,
-        targetResource: '/admin/2fa',
-        details: `Authenticator TOTP 2FA locked for 15 minutes after ${nextFailures} invalid attempts by ${caller.email}.`,
-        status: 'blocked',
-      }).catch(() => {});
-
-      return {
-        valid: false,
-        lockedUntilIso: lockExpiry.toISOString(),
-        attemptsRemaining: 0,
-        reason: `Too many invalid Authenticator codes (${MAX_RECOVERY_ATTEMPTS}). Locked until ${lockExpiry.toLocaleTimeString()}.`,
-      };
-    }
-
-    const remaining = Math.max(0, MAX_RECOVERY_ATTEMPTS - nextFailures);
+  const data = snap.data();
+  const secretBase32 = typeof data.secretBase32 === 'string' ? data.secretBase32 : '';
+  if (!data.enabled || secretBase32.length < 16) {
     return {
       valid: false,
-      attemptsRemaining: remaining,
-      reason: `Invalid 6-digit Authenticator code. ${remaining} attempt${remaining === 1 ? '' : 's'} remaining before 15-minute lockout.`,
+      notEnrolled: true,
+      reason: 'Google Authenticator is disabled or incomplete. Complete setup first.',
     };
-  } catch (error) {
-    handleFirestoreError(error, OperationType.GET, path);
   }
+
+  const lockedUntilTs = data.lockedUntil as { toDate?: () => Date } | undefined;
+  const lockedUntilDate = lockedUntilTs && typeof lockedUntilTs.toDate === 'function' ? lockedUntilTs.toDate() : null;
+  if (lockedUntilDate && lockedUntilDate.getTime() > Date.now()) {
+    return {
+      valid: false,
+      lockedUntilIso: lockedUntilDate.toISOString(),
+      attemptsRemaining: 0,
+      reason: `Authenticator verification locked until ${lockedUntilDate.toLocaleTimeString()} after repeated invalid codes.`,
+    };
+  }
+
+  const cleanCode = candidateCode.trim().replace(/[\s-]+/g, '');
+  if (!/^\d{6}$/.test(cleanCode)) {
+    return {
+      valid: false,
+      reason: 'Enter the 6-digit code from Google Authenticator.',
+    };
+  }
+
+  const matched = await verifyTotpCode(secretBase32, cleanCode);
+  if (matched) {
+    if (Number(data.failedAttempts || 0) > 0 || lockedUntilDate) {
+      await updateDoc(totpRef, {
+        failedAttempts: 0,
+        lockedUntil: deleteField(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    return { valid: true };
+  }
+
+  const hadExpiredLock = Boolean(lockedUntilDate && lockedUntilDate.getTime() <= Date.now());
+  const currentFailures = Number(data.failedAttempts || 0);
+  const nextFailures = hadExpiredLock ? 1 : Math.min(25, currentFailures + 1);
+  const isNowLocked = nextFailures >= TOTP_MAX_ATTEMPTS;
+  const lockExpiry = new Date(Date.now() + LOCKOUT_DURATION_MS);
+
+  await updateDoc(totpRef, {
+    failedAttempts: nextFailures,
+    ...(isNowLocked
+      ? { lockedUntil: Timestamp.fromDate(lockExpiry) }
+      : hadExpiredLock
+      ? { lockedUntil: deleteField() }
+      : {}),
+    updatedAt: serverTimestamp(),
+  });
+
+  if (isNowLocked) {
+    void appendFirebaseAdminAuditLog({
+      eventType: 'AUTH_FAILURE_403',
+      severity: 'critical',
+      actorAdminLevel: check.adminLevel || undefined,
+      targetResource: `/users/${cleanUid}/private/totp`,
+      details: `Google Authenticator locked for 15 minutes after ${nextFailures} invalid attempts by ${caller.email.toLowerCase()}.`,
+      status: 'blocked',
+    }).catch(() => {});
+
+    return {
+      valid: false,
+      attemptsRemaining: 0,
+      lockedUntilIso: lockExpiry.toISOString(),
+      reason: `Too many invalid authenticator codes (${TOTP_MAX_ATTEMPTS}). Locked until ${lockExpiry.toLocaleTimeString()}.`,
+    };
+  }
+
+  const remaining = Math.max(0, TOTP_MAX_ATTEMPTS - nextFailures);
+  return {
+    valid: false,
+    attemptsRemaining: remaining,
+    reason: `Invalid 6-digit authenticator code. ${remaining} attempt${remaining === 1 ? '' : 's'} remaining.`,
+  };
 }
 
 export function mapFirebaseAuthError(error: unknown): string {

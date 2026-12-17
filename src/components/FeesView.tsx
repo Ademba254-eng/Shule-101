@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, lazy, Suspense } from 'react';
 import { useSchool } from '../context/SchoolContext';
 import {
   CreditCard,
@@ -11,13 +11,22 @@ import {
   ArrowLeft,
   UserPlus,
   CheckCircle2,
+  Edit3,
+  GraduationCap,
+  FileCheck,
 } from 'lucide-react';
 import { FeeInvoice } from '../types';
-import { EditFeeBalanceModal } from './EditFeeBalanceModal';
-import { FeeStatementModal } from './FeeStatementModal';
-import { FinanceRegisterStudentModal } from './FinanceRegisterStudentModal';
 import { Forbidden403View } from './Forbidden403View';
-import { Edit3, GraduationCap, FileCheck } from 'lucide-react';
+
+const EditFeeBalanceModal = lazy(() =>
+  import('./EditFeeBalanceModal').then((m) => ({ default: m.EditFeeBalanceModal }))
+);
+const FeeStatementModal = lazy(() =>
+  import('./FeeStatementModal').then((m) => ({ default: m.FeeStatementModal }))
+);
+const FinanceRegisterStudentModal = lazy(() =>
+  import('./FinanceRegisterStudentModal').then((m) => ({ default: m.FinanceRegisterStudentModal }))
+);
 
 interface FeesViewProps {
   onOpenPaymentModal: (invoiceId?: string) => void;
@@ -56,23 +65,37 @@ export const FeesView: React.FC<FeesViewProps> = ({
   const [isRegisterModalOpen, setIsRegisterModalOpen] = useState<boolean>(false);
   const [feeToastNotice, setFeeToastNotice] = useState<string | null>(null);
 
+  const studentById = useMemo(
+    () => new Map(accessibleStudents.map((s) => [s.id, s])),
+    [accessibleStudents]
+  );
+
+  const overdueCount = useMemo(
+    () => (isTeacher ? 0 : accessibleInvoices.reduce((n, i) => (i.status === 'overdue' ? n + 1 : n), 0)),
+    [accessibleInvoices, isTeacher]
+  );
+
   const filteredInvoices = useMemo(() => {
     if (isTeacher) return [];
+    const query = searchQuery.trim().toLowerCase();
+    const statusTarget = statusFilter.toLowerCase();
     return accessibleInvoices.filter((inv) => {
-      const student = accessibleStudents.find((s) => s.id === inv.studentId);
+      const student = studentById.get(inv.studentId);
       if (!student) return false;
 
       const matchesGrade = selectedGrade === 'All' || student.grade === selectedGrade;
-      const matchesStatus = statusFilter === 'All' || inv.status === statusFilter.toLowerCase();
-      const fullName = `${student.firstName} ${student.lastName}`.toLowerCase();
-      const matchesSearch =
-        fullName.includes(searchQuery.toLowerCase()) ||
-        inv.invoiceNo.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        student.admissionNo.toLowerCase().includes(searchQuery.toLowerCase());
+      if (!matchesGrade) return false;
+      if (statusFilter !== 'All' && inv.status !== statusTarget) return false;
+      if (!query) return true;
 
-      return matchesGrade && matchesStatus && matchesSearch;
+      const fullName = `${student.firstName} ${student.lastName}`.toLowerCase();
+      return (
+        fullName.includes(query) ||
+        inv.invoiceNo.toLowerCase().includes(query) ||
+        student.admissionNo.toLowerCase().includes(query)
+      );
     });
-  }, [accessibleInvoices, isTeacher, accessibleStudents, selectedGrade, statusFilter, searchQuery]);
+  }, [accessibleInvoices, isTeacher, studentById, selectedGrade, statusFilter, searchQuery]);
 
   // Aggregate Payment History
   const allPayments = useMemo(() => {
@@ -89,7 +112,7 @@ export const FeesView: React.FC<FeesViewProps> = ({
     }[] = [];
 
     accessibleInvoices.forEach((inv) => {
-      const student = accessibleStudents.find((s) => s.id === inv.studentId);
+      const student = studentById.get(inv.studentId);
       inv.paymentHistory.forEach((pay) => {
         list.push({
           receiptNo: pay.receiptNo,
@@ -105,7 +128,7 @@ export const FeesView: React.FC<FeesViewProps> = ({
     });
 
     return list.sort((a, b) => b.date.localeCompare(a.date));
-  }, [accessibleInvoices, accessibleStudents, isTeacher]);
+  }, [accessibleInvoices, studentById, isTeacher]);
 
   if (isTeacher) {
     return (
@@ -310,7 +333,7 @@ export const FeesView: React.FC<FeesViewProps> = ({
           <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider block">Overdue Accounts</span>
           <div className="mt-2 flex items-baseline justify-between">
             <span className="text-2xl font-bold text-rose-600">
-              {accessibleInvoices.filter((i) => i.status === 'overdue').length}
+              {overdueCount}
             </span>
             <span className="text-xs font-semibold text-rose-700 bg-rose-50 px-2 py-0.5 rounded-full border border-rose-200">
               Requires Action
@@ -409,7 +432,7 @@ export const FeesView: React.FC<FeesViewProps> = ({
                 </tr>
               ) : (
               filteredInvoices.map((inv) => {
-                const student = accessibleStudents.find((s) => s.id === inv.studentId);
+                const student = studentById.get(inv.studentId);
                 const isOverdue = inv.status === 'overdue';
 
                 return (
@@ -672,42 +695,46 @@ export const FeesView: React.FC<FeesViewProps> = ({
       )}
 
       {/* Edit Fee Balance Modal (Finance Division) */}
-      {editingFeeInvoice && (
-        <EditFeeBalanceModal
-          invoiceId={editingFeeInvoice.id}
-          onClose={() => setEditingFeeInvoice(null)}
-        />
-      )}
+      <Suspense fallback={null}>
+        {editingFeeInvoice && (
+          <EditFeeBalanceModal
+            invoiceId={editingFeeInvoice.id}
+            onClose={() => setEditingFeeInvoice(null)}
+          />
+        )}
 
-      {/* Fee Statement Modal (View & Finance Edit) */}
-      {statementStudentId && (
-        <FeeStatementModal
-          studentId={statementStudentId}
-          invoiceId={statementInvoiceId}
-          initialEditMode={statementInitialEdit}
-          onClose={() => {
-            setStatementStudentId(null);
-            setStatementInvoiceId(undefined);
-            setStatementInitialEdit(false);
-          }}
-          onOpenPayment={(invId) => {
-            setStatementStudentId(null);
-            onOpenPaymentModal(invId);
-          }}
-        />
-      )}
+        {/* Fee Statement Modal (View & Finance Edit) */}
+        {statementStudentId && (
+          <FeeStatementModal
+            studentId={statementStudentId}
+            invoiceId={statementInvoiceId}
+            initialEditMode={statementInitialEdit}
+            onClose={() => {
+              setStatementStudentId(null);
+              setStatementInvoiceId(undefined);
+              setStatementInitialEdit(false);
+            }}
+            onOpenPayment={(invId) => {
+              setStatementStudentId(null);
+              onOpenPaymentModal(invId);
+            }}
+          />
+        )}
 
-      {/* Finance Register Student Modal */}
-      <FinanceRegisterStudentModal
-        isOpen={isRegisterModalOpen}
-        onClose={() => setIsRegisterModalOpen(false)}
-        onSuccess={(newStdId) => {
-          const newStd = accessibleStudents.find((s) => s.id === newStdId);
-          if (newStd) {
-            setSearchQuery(newStd.firstName);
-          }
-        }}
-      />
+        {/* Finance Register Student Modal */}
+        {isRegisterModalOpen && (
+          <FinanceRegisterStudentModal
+            isOpen={isRegisterModalOpen}
+            onClose={() => setIsRegisterModalOpen(false)}
+            onSuccess={(newStdId) => {
+              const newStd = studentById.get(newStdId);
+              if (newStd) {
+                setSearchQuery(newStd.firstName);
+              }
+            }}
+          />
+        )}
+      </Suspense>
     </div>
   );
 };

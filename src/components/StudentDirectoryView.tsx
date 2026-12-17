@@ -10,8 +10,9 @@ import {
   MessageSquare,
   FileText,
   ArrowLeft,
+  BookOpen,
+  GraduationCap,
 } from 'lucide-react';
-import { BookOpen, GraduationCap } from 'lucide-react';
 import { getTeacherForGradeAndSection } from '../utils/teacherAssignment';
 
 interface StudentDirectoryViewProps {
@@ -49,17 +50,29 @@ export const StudentDirectoryView: React.FC<StudentDirectoryViewProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [viewMode, setViewMode] = useState<'grid' | 'table'>('grid');
 
+  const academicByStudentId = useMemo(
+    () => new Map(accessibleAcademicRecords.map((r) => [r.studentId, r])),
+    [accessibleAcademicRecords]
+  );
+
+  const invoiceByStudentId = useMemo(
+    () => (isTeacher ? new Map() : new Map(accessibleInvoices.map((i) => [i.studentId, i]))),
+    [accessibleInvoices, isTeacher]
+  );
+
   const filteredStudents = useMemo(() => {
+    const query = searchQuery.trim().toLowerCase();
     return accessibleStudents.filter((s) => {
       const matchesGrade = isTeacher || selectedGrade === 'All' || s.grade === selectedGrade;
+      if (!matchesGrade) return false;
+      if (!query) return true;
       const fullName = `${s.firstName} ${s.lastName}`.toLowerCase();
-      const matchesSearch =
-        fullName.includes(searchQuery.toLowerCase()) ||
-        s.rollNumber.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        s.admissionNo.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        s.guardian.name.toLowerCase().includes(searchQuery.toLowerCase());
-
-      return matchesGrade && matchesSearch;
+      return (
+        fullName.includes(query) ||
+        s.rollNumber.toLowerCase().includes(query) ||
+        s.admissionNo.toLowerCase().includes(query) ||
+        s.guardian.name.toLowerCase().includes(query)
+      );
     });
   }, [accessibleStudents, isTeacher, selectedGrade, searchQuery]);
 
@@ -244,9 +257,8 @@ export const StudentDirectoryView: React.FC<StudentDirectoryViewProps> = ({
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
           {filteredStudents.map((student) => {
             const academic =
-              accessibleAcademicRecords.find((r) => r.studentId === student.id) ||
-              getStudentAcademicRecord(student.id);
-            const invoice = isTeacher ? undefined : accessibleInvoices.find((i) => i.studentId === student.id);
+              academicByStudentId.get(student.id) || getStudentAcademicRecord(student.id);
+            const invoice = isTeacher ? undefined : invoiceByStudentId.get(student.id);
             const attendanceRate = getStudentAttendanceRate(student.id);
             const gpa = academic?.overallGpa || 3.4;
             const teacher = student.assignedTeacher || getTeacherForGradeAndSection(student.grade, student.section);
@@ -372,9 +384,8 @@ export const StudentDirectoryView: React.FC<StudentDirectoryViewProps> = ({
               <tbody className="divide-y divide-slate-100 bg-white">
                 {filteredStudents.map((student) => {
                   const academic =
-                    accessibleAcademicRecords.find((r) => r.studentId === student.id) ||
-                    getStudentAcademicRecord(student.id);
-                  const invoice = isTeacher ? undefined : accessibleInvoices.find((i) => i.studentId === student.id);
+                    academicByStudentId.get(student.id) || getStudentAcademicRecord(student.id);
+                  const invoice = isTeacher ? undefined : invoiceByStudentId.get(student.id);
                   const rate = getStudentAttendanceRate(student.id);
                   const teacher = student.assignedTeacher || getTeacherForGradeAndSection(student.grade, student.section);
 

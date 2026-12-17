@@ -105,7 +105,7 @@ export interface AdminSession {
   adminName: string;
   verifiedAt: string;
   expiresAt: string;
-  twoFactorMethod: 'totp' | 'firebase_password' | 'firebase_google' | 'recovery_key';
+  twoFactorMethod: 'email_otp' | 'totp' | 'firebase_password' | 'firebase_google' | 'recovery_key';
   adminLevel: AdminLevel;
   departmentScope?: DepartmentAdminScope;
   clearanceLevel:
@@ -165,6 +165,15 @@ export interface FirebaseTotpStatus {
   lockedUntilIso?: string;
 }
 
+export interface AdminPortalCredentialsStatus {
+  configured: boolean;
+  username?: string;
+  email?: string;
+  hasPasswordProvider?: boolean;
+  configuredAtIso?: string;
+  updatedAtIso?: string;
+}
+
 export interface FirebaseSuccessionConfig {
   primarySuperAdminUid: string;
   primarySuperAdminEmail: string;
@@ -196,6 +205,8 @@ export interface SecurityAuditLog {
   eventType:
     | 'AUTH_SUCCESS_2FA'
     | 'ADMIN_2FA_TOTP_ENROLLED'
+    | 'ADMIN_PORTAL_CREDENTIALS_SET'
+    | 'EMAIL_OTP_SENT'
     | 'AUTH_FAILURE_403'
     | 'UNAUTHORIZED_URL_ATTEMPT'
     | 'USER_PERMISSION_CHANGED'

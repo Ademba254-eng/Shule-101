@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, lazy, Suspense } from 'react';
 import { useSchool } from '../context/SchoolContext';
 import {
   CalendarCheck,
@@ -20,8 +20,11 @@ import {
   X,
   ArrowLeft,
 } from 'lucide-react';
-import { AttendanceStatus } from '../types';
-import { AttendanceSummaryModal } from './AttendanceSummaryModal';
+import { AttendanceStatus, DailyAttendanceEntry } from '../types';
+
+const AttendanceSummaryModal = lazy(() =>
+  import('./AttendanceSummaryModal').then((m) => ({ default: m.AttendanceSummaryModal }))
+);
 
 export const AttendanceView: React.FC = () => {
   const {
@@ -57,35 +60,53 @@ export const AttendanceView: React.FC = () => {
   const [isSummaryModalOpen, setIsSummaryModalOpen] = useState(false);
   const [toastNotice, setToastNotice] = useState<string | null>(null);
 
+  const studentById = useMemo(
+    () => new Map(baseStudents.map((s) => [s.id, s])),
+    [baseStudents]
+  );
+
   // Filter students based on grade & search query
   const filteredStudents = useMemo(() => {
+    const query = searchQuery.trim().toLowerCase();
     return baseStudents.filter((s) => {
       const matchesGrade = isTeacher || selectedGrade === 'All' || s.grade === selectedGrade;
+      if (!matchesGrade) return false;
+      if (!query) return true;
       const fullName = `${s.firstName} ${s.lastName}`.toLowerCase();
-      const matchesSearch =
-        fullName.includes(searchQuery.toLowerCase()) ||
-        s.rollNumber.toLowerCase().includes(searchQuery.toLowerCase());
-      return matchesGrade && matchesSearch;
+      return fullName.includes(query) || s.rollNumber.toLowerCase().includes(query);
     });
   }, [baseStudents, isTeacher, selectedGrade, searchQuery]);
 
-  // Today's entries
-  const currentDayEntries = accessibleAttendance.filter((a) => a.date === selectedDate);
+  // Index today's entries by studentId in O(A)
+  const dayEntryByStudentId = useMemo(() => {
+    const map = new Map<string, DailyAttendanceEntry>();
+    for (const a of accessibleAttendance) {
+      if (a.date === selectedDate) {
+        map.set(a.studentId, a);
+      }
+    }
+    return map;
+  }, [accessibleAttendance, selectedDate]);
 
-  // Status counts for selected date
+  // Single-pass status counts for selected date
   const counts = useMemo(() => {
-    const relevantEntries = currentDayEntries.filter((e) =>
-      filteredStudents.some((s) => s.id === e.studentId)
-    );
-    const present = relevantEntries.filter((e) => e.status === 'present').length;
-    const late = relevantEntries.filter((e) => e.status === 'late').length;
-    const absent = relevantEntries.filter((e) => e.status === 'absent').length;
-    const excused = relevantEntries.filter((e) => e.status === 'excused').length;
+    let present = 0;
+    let late = 0;
+    let absent = 0;
+    let excused = 0;
+    for (const s of filteredStudents) {
+      const entry = dayEntryByStudentId.get(s.id);
+      if (!entry) continue;
+      if (entry.status === 'present') present++;
+      else if (entry.status === 'late') late++;
+      else if (entry.status === 'absent') absent++;
+      else if (entry.status === 'excused') excused++;
+    }
     const total = filteredStudents.length;
     const rate = total > 0 ? Math.round(((present + late + excused) / total) * 100) : 100;
 
     return { present, late, absent, excused, total, rate };
-  }, [currentDayEntries, filteredStudents]);
+  }, [dayEntryByStudentId, filteredStudents]);
 
   // Handle Date Navigation
   const changeDate = (deltaDays: number) => {
@@ -106,6 +127,18 @@ export const AttendanceView: React.FC = () => {
     const dates = Array.from(new Set(accessibleAttendance.map((a) => a.date)));
     return dates.sort();
   }, [accessibleAttendance]);
+
+  const activeHistoryStudent = studentById.get(selectedStudentHistoryId) || baseStudents[0];
+  const historyEntryByDate = useMemo(() => {
+    const map = new Map<string, DailyAttendanceEntry>();
+    if (!activeHistoryStudent) return map;
+    for (const a of accessibleAttendance) {
+      if (a.studentId === activeHistoryStudent.id) {
+        map.set(a.date, a);
+      }
+    }
+    return map;
+  }, [accessibleAttendance, activeHistoryStudent]);
 
   return (
     <div className="space-y-6">
@@ -429,7 +462,7 @@ export const AttendanceView: React.FC = () => {
                     </tr>
                   ) : (
                   filteredStudents.map((student) => {
-                    const entry = currentDayEntries.find((e) => e.studentId === student.id);
+                    const entry = dayEntryByStudentId.get(student.id);
                     const status: AttendanceStatus = entry?.status || 'present';
                     const timeIn = entry?.timeIn || (status === 'present' ? '07:55 AM' : undefined);
 
@@ -660,11 +693,8 @@ export const AttendanceView: React.FC = () => {
           </div>
 
           {/* Selected Student Stats */}
-          {(() => {
-            const currentStudent =
-              baseStudents.find((s) => s.id === selectedStudentHistoryId) || baseStudents[0];
-            if (!currentStudent) return null;
-            const studentEntries = accessibleAttendance.filter((a) => a.studentId === currentStudent.id);
+          {activeHistoryStudent && (() => {
+            const currentStudent = activeHistoryStudent;
             const rate = getStudentAttendanceRate(currentStudent.id);
 
             return (
@@ -705,7 +735,7 @@ export const AttendanceView: React.FC = () => {
                     </thead>
                     <tbody className="divide-y divide-slate-100 bg-white">
                       {historyDates.map((date) => {
-                        const rec = studentEntries.find((e) => e.date === date);
+                        const rec = historyEntryByDate.get(date);
                         const status = rec?.status || 'present';
                         return (
                           <tr key={date} className="hover:bg-slate-50/50">
@@ -740,12 +770,16 @@ export const AttendanceView: React.FC = () => {
       )}
 
       {/* Attendance & Emergency Whereabouts Summary Modal */}
-      <AttendanceSummaryModal
-        isOpen={isSummaryModalOpen}
-        onClose={() => setIsSummaryModalOpen(false)}
-        targetClass={isTeacher ? (assignedClass || 'Grade 10-A') : selectedGrade !== 'All' ? selectedGrade : 'All School Grades'}
-        defaultStudents={baseStudents}
-      />
+      {isSummaryModalOpen && (
+        <Suspense fallback={null}>
+          <AttendanceSummaryModal
+            isOpen={isSummaryModalOpen}
+            onClose={() => setIsSummaryModalOpen(false)}
+            targetClass={isTeacher ? (assignedClass || 'Grade 10-A') : selectedGrade !== 'All' ? selectedGrade : 'All School Grades'}
+            defaultStudents={baseStudents}
+          />
+        </Suspense>
+      )}
     </div>
   );
 };

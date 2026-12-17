@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, lazy, Suspense } from 'react';
 import { useSchool } from '../context/SchoolContext';
 import {
   Award,
@@ -12,8 +12,11 @@ import {
   CreditCard,
   ArrowLeft,
 } from 'lucide-react';
-import { ReportCardModal } from './ReportCardModal';
 import { SubjectAssessment } from '../types';
+
+const ReportCardModal = lazy(() =>
+  import('./ReportCardModal').then((m) => ({ default: m.ReportCardModal }))
+);
 
 interface PerformanceViewProps {
   onOpenReportCard: (studentId: string) => void;
@@ -61,25 +64,36 @@ export const PerformanceView: React.FC<PerformanceViewProps> = ({
   const [editRemarks, setEditRemarks] = useState('');
   const [saveSuccessNotice, setSaveSuccessNotice] = useState(false);
 
+  const studentById = useMemo(
+    () => new Map(baseStudents.map((s) => [s.id, s])),
+    [baseStudents]
+  );
+
+  const academicByStudentId = useMemo(
+    () => new Map(accessibleAcademicRecords.map((r) => [r.studentId, r])),
+    [accessibleAcademicRecords]
+  );
+
   // Filter students based on grade & search query
   const filteredStudents = useMemo(() => {
+    const query = searchQuery.trim().toLowerCase();
     return baseStudents.filter((s) => {
       const matchesGrade = isTeacher || selectedGrade === 'All' || s.grade === selectedGrade;
+      if (!matchesGrade) return false;
+      if (!query) return true;
       const fullName = `${s.firstName} ${s.lastName}`.toLowerCase();
-      const matchesSearch =
-        fullName.includes(searchQuery.toLowerCase()) ||
-        s.rollNumber.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        s.admissionNo.toLowerCase().includes(searchQuery.toLowerCase());
-      return matchesGrade && matchesSearch;
+      return (
+        fullName.includes(query) ||
+        s.rollNumber.toLowerCase().includes(query) ||
+        s.admissionNo.toLowerCase().includes(query)
+      );
     });
   }, [baseStudents, isTeacher, selectedGrade, searchQuery]);
 
   // Handle open quick edit
   const handleOpenEdit = (studentId: string, subjectId = 'sub-math') => {
     if (!canEditGrades) return;
-    const record =
-      accessibleAcademicRecords.find((r) => r.studentId === studentId) ||
-      getStudentAcademicRecord(studentId);
+    const record = academicByStudentId.get(studentId) || getStudentAcademicRecord(studentId);
     if (!record) return;
 
     const subject = record.subjects.find((sub) => sub.subjectId === subjectId) || record.subjects[0];
@@ -268,8 +282,7 @@ export const PerformanceView: React.FC<PerformanceViewProps> = ({
               ) : (
               filteredStudents.map((student) => {
                 const record =
-                  accessibleAcademicRecords.find((r) => r.studentId === student.id) ||
-                  getStudentAcademicRecord(student.id);
+                  academicByStudentId.get(student.id) || getStudentAcademicRecord(student.id);
                 const gpa = record ? record.overallGpa : 3.4;
                 const subjects = record?.subjects || [];
 
@@ -424,8 +437,8 @@ export const PerformanceView: React.FC<PerformanceViewProps> = ({
                 <div>
                   <h3 className="font-bold text-slate-900 text-base">Record Assessment Grades</h3>
                   <p className="text-xs text-slate-500">
-                    Student: {accessibleStudents.find((s) => s.id === editingStudentId)?.firstName}{' '}
-                    {accessibleStudents.find((s) => s.id === editingStudentId)?.lastName}
+                    Student: {studentById.get(editingStudentId)?.firstName}{' '}
+                    {studentById.get(editingStudentId)?.lastName}
                   </p>
                 </div>
               </div>
@@ -455,7 +468,7 @@ export const PerformanceView: React.FC<PerformanceViewProps> = ({
                   value={editingSubjectId}
                   onChange={(e) => {
                     setEditingSubjectId(e.target.value);
-                    const record = accessibleAcademicRecords.find((r) => r.studentId === editingStudentId);
+                    const record = academicByStudentId.get(editingStudentId);
                     const sub = record?.subjects.find((s) => s.subjectId === e.target.value);
                     if (sub) {
                       setEditScores({ ...sub.scores });
@@ -464,8 +477,8 @@ export const PerformanceView: React.FC<PerformanceViewProps> = ({
                   }}
                   className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-slate-900 font-medium"
                 >
-                  {accessibleAcademicRecords
-                    .find((r) => r.studentId === editingStudentId)
+                  {academicByStudentId
+                    .get(editingStudentId)
                     ?.subjects.map((sub) => (
                       <option key={sub.subjectId} value={sub.subjectId}>
                         {sub.subjectName} ({sub.teacherName})
@@ -583,10 +596,12 @@ export const PerformanceView: React.FC<PerformanceViewProps> = ({
 
       {/* Official Printable Report Card Modal */}
       {selectedReportCardStudentId && (
-        <ReportCardModal
-          studentId={selectedReportCardStudentId}
-          onClose={onCloseReportCard}
-        />
+        <Suspense fallback={null}>
+          <ReportCardModal
+            studentId={selectedReportCardStudentId}
+            onClose={onCloseReportCard}
+          />
+        </Suspense>
       )}
     </div>
   );
